@@ -125,6 +125,152 @@
     });
   });
 
+  // AI API 設定頁：供應商卡片切換、即時讀取模型清單、依「供應商+模型」自動記憶與帶出單價
+  const aiForm = document.querySelector('[data-ai-settings-form]');
+  const aiDataEl = document.getElementById('ai-settings-data');
+  if (aiForm && aiDataEl) {
+    const aiState = JSON.parse(aiDataEl.textContent);
+    const modelsUrl = aiForm.dataset.modelsUrl;
+    const modelSelect = document.getElementById('ai-model-select');
+    const manualWrap = document.getElementById('ai-manual-model-wrap');
+    const modelInput = document.getElementById('id_model_name');
+    const baseUrlInput = document.getElementById('id_base_url');
+    const priceInInput = document.getElementById('id_input_price_per_million');
+    const priceOutInput = document.getElementById('id_output_price_per_million');
+    const pricesJsonInput = document.getElementById('ai-prices-json');
+    const modelStatus = document.getElementById('ai-model-status');
+    const sectionTitle = document.getElementById('ai-model-section-title');
+    const reloadBtn = document.getElementById('ai-reload-models');
+    const MANUAL_VAL = '__manual__';
+    const modelCache = {};
+    let currentProvider = aiState.provider;
+
+    const getProviderMeta = id => (aiState.providers || []).find(p => p.id === id);
+
+    const stashCurrent = () => {
+      const m = (modelInput.value || '').trim();
+      aiState.models[currentProvider] = m;
+      aiState.base_urls[currentProvider] = (baseUrlInput.value || '').trim();
+      if (m && (priceInInput.value !== '' || priceOutInput.value !== '')) {
+        aiState.prices[`${currentProvider}:${m}`] = {
+          in: priceInInput.value === '' ? null : Number(priceInInput.value),
+          out: priceOutInput.value === '' ? null : Number(priceOutInput.value),
+        };
+      }
+      if (pricesJsonInput) pricesJsonInput.value = JSON.stringify(aiState.prices);
+    };
+
+    const applyModelPrice = (prov, model) => {
+      const p = aiState.prices[`${prov}:${(model || '').trim()}`] || {};
+      priceInInput.value = p.in != null ? p.in : '';
+      priceOutInput.value = p.out != null ? p.out : '';
+    };
+
+    const renderModelOptions = () => {
+      const prov = currentProvider;
+      const current = (modelInput.value || '').trim();
+      const list = modelCache[prov] || [];
+      const names = current && !list.includes(current) ? [current, ...list] : [...list];
+      modelSelect.replaceChildren();
+      names.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        const priced = aiState.prices[`${prov}:${m}`];
+        const hasPrice = priced && priced.in != null && priced.out != null;
+        const missingMark = list.length && !list.includes(m) ? '（目前設定）' : '';
+        opt.textContent = `${m}${hasPrice ? '' : '（未填價格）'}${missingMark}`;
+        modelSelect.append(opt);
+      });
+      const manualOpt = document.createElement('option');
+      manualOpt.value = MANUAL_VAL;
+      manualOpt.textContent = '手動輸入模型名稱…';
+      modelSelect.append(manualOpt);
+
+      if (!current || !names.includes(current)) {
+        modelSelect.value = MANUAL_VAL;
+        manualWrap.classList.remove('hidden');
+      } else {
+        modelSelect.value = current;
+        manualWrap.classList.add('hidden');
+      }
+    };
+
+    const fetchModels = async prov => {
+      const meta = getProviderMeta(prov);
+      if (!meta || !meta.configured) {
+        modelStatus.textContent = '此供應商尚未儲存金鑰，無法讀取模型清單；請先輸入金鑰並儲存，或直接選擇「手動輸入模型名稱…」。';
+        renderModelOptions();
+        return;
+      }
+      modelStatus.textContent = '正在向供應商讀取可用模型清單…';
+      reloadBtn.disabled = true;
+      try {
+        const resp = await fetch(`${modelsUrl}?provider=${encodeURIComponent(prov)}`, { credentials: 'same-origin' });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '讀取模型清單失敗。');
+        modelCache[prov] = data.models || [];
+        if (currentProvider === prov) {
+          modelStatus.textContent = `已讀取 ${modelCache[prov].length} 個可用模型。`;
+          renderModelOptions();
+        }
+      } catch (err) {
+        if (currentProvider === prov) {
+          modelStatus.textContent = `${err.message}；你仍可選「手動輸入模型名稱…」。`;
+          renderModelOptions();
+        }
+      } finally {
+        reloadBtn.disabled = false;
+      }
+    };
+
+    const switchProvider = prov => {
+      currentProvider = prov;
+      document.querySelectorAll('[data-provider-card]').forEach(card => {
+        card.classList.toggle('selected', card.dataset.providerCard === prov);
+      });
+      const meta = getProviderMeta(prov);
+      sectionTitle.textContent = `模型、金鑰與價格（${meta ? meta.label : prov}）`;
+      const savedModel = aiState.models[prov] || (meta ? meta.default_model : '');
+      modelInput.value = savedModel;
+      baseUrlInput.value = aiState.base_urls[prov] || '';
+      applyModelPrice(prov, savedModel);
+      renderModelOptions();
+      if (!modelCache[prov]) {
+        fetchModels(prov);
+      } else {
+        modelStatus.textContent = `已快取 ${modelCache[prov].length} 個可用模型。`;
+      }
+    };
+
+    document.querySelectorAll('input[name="provider"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (!radio.checked) return;
+        stashCurrent();
+        switchProvider(radio.value);
+      });
+    });
+
+    modelSelect.addEventListener('change', () => {
+      if (modelSelect.value === MANUAL_VAL) {
+        manualWrap.classList.remove('hidden');
+        modelInput.focus();
+        return;
+      }
+      stashCurrent();
+      manualWrap.classList.add('hidden');
+      modelInput.value = modelSelect.value;
+      applyModelPrice(currentProvider, modelSelect.value);
+    });
+
+    modelInput.addEventListener('change', () => {
+      applyModelPrice(currentProvider, modelInput.value);
+    });
+
+    reloadBtn.addEventListener('click', () => fetchModels(currentProvider));
+    aiForm.addEventListener('submit', stashCurrent);
+    switchProvider(currentProvider);
+  }
+
   // 快速日期範圍按鈕（今日、近 30 天、近 90 天、今年度）
   document.querySelectorAll('[data-quick-range]').forEach(button => button.addEventListener('click', () => {
     const form = button.closest('form');

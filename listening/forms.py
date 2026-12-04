@@ -167,16 +167,16 @@ class ReviewForm(StyledForm, forms.Form):
 
 
 class AISettingsForm(StyledForm, forms.ModelForm):
-    api_key = forms.CharField(label='API Key', required=False, widget=forms.PasswordInput(render_value=False), help_text='以加密格式儲存；編輯時留白會保留原金鑰。')
+    api_key = forms.CharField(label='此供應商的 API Key', required=False, widget=forms.PasswordInput(render_value=False), help_text='以加密格式依供應商獨立儲存；編輯時留白會保留該供應商原金鑰。')
+    input_price_per_million = forms.DecimalField(label='輸入單價（US$ / 百萬 Token）', required=False, min_value=0, max_digits=10, decimal_places=4, widget=forms.NumberInput(attrs={'step': '0.0001', 'min': '0', 'placeholder': '請填入官網價格'}))
+    output_price_per_million = forms.DecimalField(label='輸出單價（US$ / 百萬 Token）', required=False, min_value=0, max_digits=10, decimal_places=4, widget=forms.NumberInput(attrs={'step': '0.0001', 'min': '0', 'placeholder': '請填入官網價格'}))
 
     class Meta:
         model = AISettings
-        fields = ['enabled', 'provider', 'model_name', 'base_url', 'input_price_per_million', 'output_price_per_million']
+        fields = ['enabled', 'provider', 'model_name', 'base_url', 'thinking_level', 'input_price_per_million', 'output_price_per_million']
         widgets = {
             'base_url': forms.URLInput(attrs={'placeholder': '選填；使用 OpenAI 相容端點時必填，例如 https://openrouter.ai/api/v1'}),
-            'model_name': forms.TextInput(attrs={'placeholder': '例如 gemini-2.5-flash 或 gpt-4o-mini'}),
-            'input_price_per_million': forms.NumberInput(attrs={'step': '0.0001', 'min': '0'}),
-            'output_price_per_million': forms.NumberInput(attrs={'step': '0.0001', 'min': '0'}),
+            'model_name': forms.TextInput(attrs={'placeholder': '輸入模型名稱（如 gemini-2.5-flash）'}),
         }
 
     def __init__(self, *args, **kwargs):

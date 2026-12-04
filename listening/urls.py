@@ -25,6 +25,7 @@ urlpatterns = [
     path('manage/audit/', views.audit, name='audit'),
     path('manage/api-settings/', views.api_settings, name='api_settings'),
     path('manage/api-settings/test/', views.api_settings_test, name='api_settings_test'),
+    path('manage/api-settings/models/', views.api_settings_models, name='api_settings_models'),
     path('projects/<int:project_id>/', views.project_data, name='project_data'),
     path('projects/<int:project_id>/data/<str:section>/', views.project_data, name='project_section'),
     path('projects/<int:project_id>/ai/', views.project_ai, name='project_ai'),

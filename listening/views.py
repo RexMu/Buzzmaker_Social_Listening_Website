@@ -29,7 +29,10 @@ from openpyxl import Workbook
 from .ai_service import (
     AIError,
     PROVIDER_PRICING,
+    build_settings_payload,
     encrypt_secret,
+    get_provider_config,
+    list_provider_models,
     mask_secret,
     publish_project_ai_analysis,
     run_project_ai_analysis,
@@ -772,33 +775,91 @@ def audit(request):
 
 @manager_required
 def api_settings(request):
-    """管理員全站 AI API 設定頁（支援各供應商金鑰加密儲存、模型單價與官方價格頁連結）。"""
+    """管理員全站 AI API 設定頁（支援四家供應商卡片、即時讀取模型清單、分模型單價與思考程度）。"""
     cfg = AISettings.get_solo()
     form = AISettingsForm(request.POST or None, instance=cfg)
     if request.method == 'POST' and form.is_valid():
         cfg = form.save(commit=False)
+        prov = cfg.provider
+        model = (cfg.model_name or '').strip()
+        base_url = (cfg.base_url or '').strip()
+        in_price = form.cleaned_data.get('input_price_per_million')
+        out_price = form.cleaned_data.get('output_price_per_million')
+
+        # 更新該供應商的獨立設定（保留其他供應商已儲存的金鑰與模型）
+        all_cfgs = dict(cfg.provider_configs or {})
+        prov_entry = get_provider_config(cfg, prov)
         raw_key = form.cleaned_data.get('api_key', '').strip()
         key_updated = False
         if raw_key:
-            cfg.api_key_encrypted = encrypt_secret(raw_key)
-            cfg.api_key_hint = mask_secret(raw_key)
+            prov_entry['api_key_encrypted'] = encrypt_secret(raw_key)
+            prov_entry['api_key_hint'] = mask_secret(raw_key)
             key_updated = True
+        prov_entry['model'] = model
+        prov_entry['base_url'] = base_url
+        all_cfgs[prov] = prov_entry
+        cfg.provider_configs = all_cfgs
+
+        # 同步至目前使用中欄位以維持相容性
+        cfg.api_key_encrypted = prov_entry['api_key_encrypted']
+        cfg.api_key_hint = prov_entry['api_key_hint']
+        cfg.model_name = model
+        cfg.base_url = base_url
+        cfg.input_price_per_million = in_price if in_price is not None else 0
+        cfg.output_price_per_million = out_price if out_price is not None else 0
+
+        # 依「供應商:模型」記憶單價（同時合併前端切換模型時暫存的單價）
+        prices = dict(cfg.model_prices or {})
+        raw_prices_json = request.POST.get('prices_json', '').strip()
+        if raw_prices_json:
+            try:
+                incoming = json.loads(raw_prices_json)
+                if isinstance(incoming, dict):
+                    for k, v in incoming.items():
+                        if isinstance(k, str) and ':' in k and isinstance(v, dict):
+                            prices[k] = {
+                                'in': float(v['in']) if v.get('in') not in (None, '') else None,
+                                'out': float(v['out']) if v.get('out') not in (None, '') else None,
+                            }
+            except (ValueError, TypeError):
+                pass
+        if model and (in_price is not None or out_price is not None):
+            prices[f'{prov}:{model}'] = {
+                'in': float(in_price) if in_price is not None else None,
+                'out': float(out_price) if out_price is not None else None,
+            }
+        cfg.model_prices = prices
         cfg.updated_by = request.user
         cfg.save()
         AuditEvent.objects.create(
             actor=request.user,
             action='ai_settings_saved',
-            details={'enabled': cfg.enabled, 'provider': cfg.provider, 'model': cfg.model_name, 'key_updated': key_updated},
+            details={'enabled': cfg.enabled, 'provider': cfg.provider, 'model': cfg.model_name, 'thinking': cfg.thinking_level, 'key_updated': key_updated},
         )
         messages.success(request, 'AI API 設定已加密儲存。')
         return redirect('api_settings')
-    pricing_links = [{'key': k, **v} for k, v in PROVIDER_PRICING.items()]
+    payload = build_settings_payload(cfg)
     return render(request, 'listening/api_settings.html', {
         'page_group': 'api_settings',
         'form': form,
         'cfg': cfg,
-        'pricing_links': pricing_links,
+        'ai_payload': payload,
+        'providers': payload['providers'],
     })
+
+
+@manager_required
+def api_settings_models(request):
+    """向指定 AI 供應商即時查詢可用模型清單（供設定頁下拉選單使用）。"""
+    provider = request.GET.get('provider', '').strip()
+    if provider not in AISettings.Provider.values:
+        return JsonResponse({'error': '無效的供應商代碼。'}, status=400)
+    cfg = AISettings.get_solo()
+    try:
+        models = list_provider_models(cfg, provider)
+        return JsonResponse({'provider': provider, 'models': models})
+    except AIError as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
 
 
 @manager_required

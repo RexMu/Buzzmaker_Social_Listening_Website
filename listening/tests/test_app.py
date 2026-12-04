@@ -473,6 +473,7 @@ class AppTests(TestCase):
             'api_key': 'AIzaSyTestSecretKey9876543210',
             'model_name': 'gemini-2.5-flash',
             'base_url': '',
+            'thinking_level': 'off',
             'input_price_per_million': '0.3000',
             'output_price_per_million': '2.5000',
         })
@@ -480,6 +481,36 @@ class AppTests(TestCase):
         cfg = AISettings.get_solo()
         self.assertNotIn('AIzaSyTestSecretKey9876543210', cfg.api_key_encrypted)
         self.assertIn('••••', cfg.api_key_hint)
+        self.assertEqual(cfg.model_prices['gemini:gemini-2.5-flash']['in'], 0.3)
+        # 切換到 Anthropic 儲存時不可覆蓋原本 Gemini 金鑰
+        self.client.post(reverse('api_settings'), {
+            'enabled': 'on',
+            'provider': 'anthropic',
+            'api_key': 'sk-ant-test-9999999999',
+            'model_name': 'claude-sonnet-4-5',
+            'base_url': '',
+            'thinking_level': 'low',
+            'input_price_per_million': '3.0',
+            'output_price_per_million': '15.0',
+        })
+        cfg.refresh_from_db()
+        self.assertTrue(cfg.provider_configs['gemini']['api_key_encrypted'])
+        self.assertTrue(cfg.provider_configs['anthropic']['api_key_encrypted'])
+        # 測試即時讀取模型清單 API
+        with patch('listening.views.list_provider_models', return_value=['gemini-2.5-flash', 'gemini-2.5-pro']):
+            models_resp = self.client.get(reverse('api_settings_models'), {'provider': 'gemini'})
+            self.assertEqual(models_resp.status_code, 200)
+            self.assertEqual(models_resp.json()['models'], ['gemini-2.5-flash', 'gemini-2.5-pro'])
+        # 驗證 Gemini 回傳含 thought 思考片段時會過濾思考文字且不回空字串
+        from listening.ai_service import _call_once
+        fake_gemini = {
+            'candidates': [{'content': {'parts': [{'text': '內部思考...', 'thought': True}, {'text': '連線成功'}]}}],
+            'usageMetadata': {'promptTokenCount': 12, 'candidatesTokenCount': 4, 'thoughtsTokenCount': 20},
+        }
+        with patch('listening.ai_service._http_request', return_value=fake_gemini):
+            txt, in_t, out_t = _call_once('gemini', '', 'k', 'gemini-2.5-flash', 'test', 1024, {'thinkingBudget': 0})
+            self.assertEqual(txt, '連線成功')
+            self.assertEqual((in_t, out_t), (12, 24))
         # 發布專案資料並執行兩段式 AI 分析（草稿不直接上前台，確認發布才上前台）
         self.publish()
         with patch('listening.ai_service.call_ai_model', return_value=('{"summary":"• AI 摘要初稿","alerts":"• AI 風險提醒初稿"}', 1200, 300)):

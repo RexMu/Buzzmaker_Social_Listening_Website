@@ -137,11 +137,18 @@ class LoginAttempt(models.Model):
 
 
 class AISettings(models.Model):
-    """全站 AI API 設定（單筆設定，API Key 以加密格式儲存）。"""
+    """全站 AI API 設定（單筆設定，支援分供應商加密儲存金鑰與分模型記憶單價）。"""
     class Provider(models.TextChoices):
-        GEMINI = 'gemini', 'Google Gemini'
+        GEMINI = 'gemini', 'Google（Gemini）'
         OPENAI = 'openai', 'OpenAI'
+        ANTHROPIC = 'anthropic', 'Anthropic（Claude）'
         COMPATIBLE = 'compatible', 'OpenAI 相容端點'
+
+    class ThinkingLevel(models.TextChoices):
+        OFF = 'off', '關閉（建議，省錢又快）'
+        LOW = 'low', '低'
+        MEDIUM = 'medium', '中'
+        DEFAULT = 'default', '由模型決定'
 
     enabled = models.BooleanField('啟用 AI 分析', default=False)
     provider = models.CharField('AI 供應商', max_length=20, choices=Provider.choices, default=Provider.GEMINI)
@@ -149,8 +156,11 @@ class AISettings(models.Model):
     api_key_hint = models.CharField(max_length=40, blank=True, default='')
     model_name = models.CharField('模型名稱', max_length=120, default='gemini-2.5-flash')
     base_url = models.URLField('自訂 API 端點（選填）', max_length=300, blank=True, default='')
+    thinking_level = models.CharField('思考程度', max_length=12, choices=ThinkingLevel.choices, default=ThinkingLevel.OFF)
     input_price_per_million = models.DecimalField('輸入單價（USD / 每百萬 Token）', max_digits=10, decimal_places=4, default=0)
     output_price_per_million = models.DecimalField('輸出單價（USD / 每百萬 Token）', max_digits=10, decimal_places=4, default=0)
+    provider_configs = models.JSONField(default=dict, blank=True)
+    model_prices = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
 
