@@ -83,6 +83,43 @@ jobs:
           curl --fail http://127.0.0.1:2004/health/
           curl --fail -o /dev/null http://127.0.0.1:2004/accounts/login/
           docker compose exec -T web python manage.py check
+      - name: Verify link preview as an anonymous visitor
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+
+          class OpenGraph(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.metadata = {}
+
+              def handle_starttag(self, tag, attrs):
+                  attributes = dict(attrs)
+                  key = attributes.get('property') or attributes.get('name')
+                  if tag == 'meta' and key and 'content' in attributes:
+                      self.metadata[key] = attributes['content']
+
+          site = 'http://localhost:2004'
+          parser = OpenGraph()
+          with urlopen(site + '/', timeout=10) as response:
+              assert urlsplit(response.url).path == '/accounts/login/', response.url
+              parser.feed(response.read().decode())
+          meta = parser.metadata
+          assert meta['og:url'] == site + '/'
+          assert meta['twitter:card'] == 'summary_large_image'
+          assert (meta['og:image:width'], meta['og:image:height']) == ('1200', '630')
+          image_url = urlsplit(meta['og:image'])
+          assert image_url.scheme == 'http' and image_url.netloc == 'localhost:2004'
+          assert image_url.path.startswith('/static/listening/')
+          with urlopen(image_url.geturl(), timeout=10) as response:
+              assert response.status == 200
+              assert response.headers.get_content_type() == 'image/jpeg'
+              assert 'public' in response.headers['Cache-Control']
+              assert response.read() == Path('static/listening/social-listening-share.jpg').read_bytes()
+          PY
       - name: Export Synology Docker image tar (linux/amd64)
         run: docker save -o buzzmaker-social-listening-amd64.tar buzzmaker-social-listening:latest
       - name: Upload Synology Docker tar artifact

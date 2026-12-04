@@ -1,5 +1,7 @@
 {% load static %}<!doctype html>
-<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#c90b18"><title>{% block title %}Social Listening｜博創行銷{% endblock %}</title><link rel="stylesheet" href="{% static 'listening/app.css' %}"><link rel="stylesheet" href="{% static 'listening/site.css' %}"><script src="{% static 'listening/app.js' %}" defer></script></head>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#c90b18"><title>{% block title %}Social Listening｜博創行銷{% endblock %}</title>
+{% block share_metadata %}{% endblock %}
+<link rel="stylesheet" href="{% static 'listening/app.css' %}"><link rel="stylesheet" href="{% static 'listening/site.css' %}"><script src="{% static 'listening/app.js' %}" defer></script></head>
 <body><a class="skip-link" href="#main">跳至主要內容</a><div id="app"><div class="bm-product">
 {% block layout %}
 <div class="bm-shell"><header class="bm-sidebar"><a class="bm-brand" href="{% url 'projects' %}" aria-label="博創行銷，返回專案列表"><img class="bm-official-logo" src="{% static 'listening/logo.png' %}" alt="BuzzMaker 博創行銷" width="834" height="325"></a>

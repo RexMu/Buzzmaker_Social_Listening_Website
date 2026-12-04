@@ -81,7 +81,11 @@ def login_view(request):
                 return redirect(destination or 'projects')
             else:
                 LoginAttempt.objects.filter(pk=attempt.pk).update(attempts=F('attempts') + 1)
-    return render(request, 'registration/login.html', {'form': form, 'next': request.GET.get('next', request.POST.get('next', ''))})
+    return render(request, 'registration/login.html', {
+        'form': form,
+        'next': request.GET.get('next', request.POST.get('next', '')),
+        'public_url': settings.PUBLIC_URL,
+    })
 
 class ConfiguredPasswordResetView(PasswordResetView):
     template_name = 'registration/password_reset_form.html'
