@@ -1,0 +1,6 @@
+# Resolve the latest security patches within supported release families.
+Django>=5.2,<5.3
+openpyxl>=3.1.5,<4
+psycopg[binary]>=3.2,<4
+gunicorn>=23,<26
+whitenoise>=6.9,<7

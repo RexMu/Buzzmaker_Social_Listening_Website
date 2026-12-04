@@ -1,0 +1,39 @@
+import django.contrib.auth.models
+import django.contrib.auth.validators
+import django.db.models.deletion
+import django.utils.timezone
+import listening.models
+import uuid
+from django.conf import settings
+from django.db import migrations, models
+
+class Migration(migrations.Migration):
+    initial = True
+    dependencies = [('auth', '0012_alter_user_first_name_max_length')]
+    operations = [
+        migrations.CreateModel(name='User', fields=[
+            ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+            ('password', models.CharField(max_length=128, verbose_name='password')),
+            ('last_login', models.DateTimeField(blank=True, null=True, verbose_name='last login')),
+            ('is_superuser', models.BooleanField(default=False, help_text='Designates that this user has all permissions without explicitly assigning them.', verbose_name='superuser status')),
+            ('username', models.CharField(error_messages={'unique': 'A user with that username already exists.'}, help_text='Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.', max_length=150, unique=True, validators=[django.contrib.auth.validators.UnicodeUsernameValidator()], verbose_name='username')),
+            ('first_name', models.CharField(blank=True, max_length=150, verbose_name='first name')),
+            ('last_name', models.CharField(blank=True, max_length=150, verbose_name='last name')),
+            ('email', models.EmailField(blank=True, max_length=254, verbose_name='email address')),
+            ('is_staff', models.BooleanField(default=False, help_text='Designates whether the user can log into this admin site.', verbose_name='staff status')),
+            ('is_active', models.BooleanField(default=True, help_text='Designates whether this user should be treated as active. Unselect this instead of deleting accounts.', verbose_name='active')),
+            ('date_joined', models.DateTimeField(default=django.utils.timezone.now, verbose_name='date joined')),
+            ('role', models.CharField(choices=[('customer', '客戶'), ('employee', '員工'), ('admin', '管理員')], default='customer', max_length=12)),
+            ('groups', models.ManyToManyField(blank=True, help_text='The groups this user belongs to. A user will get all permissions granted to each of their groups.', related_name='user_set', related_query_name='user', to='auth.group', verbose_name='groups')),
+            ('user_permissions', models.ManyToManyField(blank=True, help_text='Specific permissions for this user.', related_name='user_set', related_query_name='user', to='auth.permission', verbose_name='user permissions')),
+        ], options={'verbose_name': 'user', 'verbose_name_plural': 'users', 'abstract': False}, managers=[('objects', django.contrib.auth.models.UserManager())]),
+        migrations.CreateModel(name='LoginAttempt', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('key', models.CharField(max_length=64, unique=True)), ('attempts', models.PositiveIntegerField(default=0)), ('started_at', models.DateTimeField())]),
+        migrations.CreateModel(name='Project', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('name', models.CharField(max_length=160, verbose_name='專案名稱')), ('client', models.CharField(max_length=160, verbose_name='客戶／品牌團隊')), ('primary_brand', models.CharField(default='LG', max_length=80, verbose_name='主要品牌')), ('description', models.TextField(blank=True, verbose_name='專案說明')), ('active', models.BooleanField(default=True, verbose_name='啟用')), ('created_at', models.DateTimeField(auto_now_add=True))], options={'ordering': ['name', 'pk']}),
+        migrations.CreateModel(name='RecordRevision', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('kind', models.CharField(choices=[('voice', '品牌聲量'), ('competitor', '競品聲量'), ('execution', '平衡置入')], max_length=12)), ('record_key', models.CharField(max_length=64)), ('digest', models.CharField(max_length=64)), ('date', models.DateField(db_index=True)), ('platform', models.CharField(max_length=100)), ('rating', models.CharField(blank=True, max_length=100)), ('payload', models.JSONField()), ('project', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='listening.project'))], options={'indexes': [models.Index(fields=['project', 'kind', 'date'], name='record_project_kind_date')], 'constraints': [models.UniqueConstraint(fields=('project', 'kind', 'record_key', 'digest'), name='unique_record_revision')]}),
+        migrations.CreateModel(name='ImportVersion', fields=[('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)), ('original_file', models.FileField(max_length=240, upload_to=listening.models.import_path)), ('original_name', models.CharField(max_length=240)), ('file_sha256', models.CharField(max_length=64)), ('created_at', models.DateTimeField(auto_now_add=True)), ('published_at', models.DateTimeField(blank=True, null=True)), ('status', models.CharField(choices=[('draft', '待確認'), ('published', '已發布')], default='draft', max_length=12)), ('staged_data', models.JSONField(blank=True, default=list)), ('review', models.JSONField(blank=True, default=dict)), ('summary', models.JSONField(blank=True, default=dict)), ('base_version', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='listening.importversion')), ('created_by', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)), ('project', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='versions', to='listening.project')), ('records', models.ManyToManyField(related_name='versions', to='listening.recordrevision'))], options={'ordering': ['-created_at']}),
+        migrations.AddField(model_name='project', name='current_version', field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='listening.importversion')),
+        migrations.CreateModel(name='Membership', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('project', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='listening.project')), ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL))], options={'constraints': [models.UniqueConstraint(fields=('project', 'user'), name='unique_project_member')]}),
+        migrations.AddField(model_name='project', name='members', field=models.ManyToManyField(related_name='projects', through='listening.Membership', to=settings.AUTH_USER_MODEL)),
+        migrations.CreateModel(name='SentimentAlias', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('source', models.CharField(max_length=100)), ('target', models.CharField(max_length=100)), ('project', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='listening.project'))], options={'constraints': [models.UniqueConstraint(fields=('project', 'source'), name='unique_project_alias')]}),
+        migrations.CreateModel(name='AuditEvent', fields=[('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')), ('action', models.CharField(max_length=40)), ('details', models.JSONField(blank=True, default=dict)), ('created_at', models.DateTimeField(auto_now_add=True)), ('actor', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)), ('project', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to='listening.project'))], options={'ordering': ['-created_at']}),
+    ]

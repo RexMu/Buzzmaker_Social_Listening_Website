@@ -1,0 +1,216 @@
+"""Bounded, value-only XLSX parser. No database or web dependencies."""
+import hashlib
+import json
+import re
+import zipfile
+from collections import Counter, defaultdict
+from datetime import date, datetime
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from openpyxl import load_workbook
+from openpyxl.utils.datetime import from_excel
+
+STANDARD_RATINGS = ('正評', '負評', '複合', '一般')
+PLATFORMS = {'threads': 'Threads', 'ptt': 'PTT', 'facebook': 'Facebook', 'mobile01': 'Mobile01', 'dcard': 'Dcard'}
+HEADERS = {
+    'voice': ('開題日期', '網站', '版面', '標題', '回應總數', '正評', '負評', '複合', '一般'),
+    'content': ('網站', '版面', '標題', '內文', '評價'),
+    'competitor': ('開題日期', '網站', '版面', '標題', '回應總數'),
+    'execution': ('網站', '版面', '標題', '帳號', '日期', '內文', '評價', '已置入'),
+}
+
+class ExcelError(ValueError):
+    pass
+
+def text(value):
+    return str(value).strip() if value is not None else ''
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+def canonical_url(raw):
+    try:
+        p = urlsplit(raw)
+        if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password:
+            return ''
+        host = p.netloc.lower().removeprefix('www.')
+        host = 'threads.com' if host in ('threads.net', 'threads.com') else host
+        query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not k.lower().startswith('utm_') and k.lower() not in ('fbclid', 'gclid')]
+        return urlunsplit(('https', host, p.path.rstrip('/'), urlencode(sorted(query)), ''))
+    except ValueError:
+        return ''
+
+def parse_date(value, epoch):
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return from_excel(value, epoch).date().isoformat()
+        except (ValueError, OverflowError, AttributeError):
+            pass
+    v = text(value)
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d', '%Y-%m-%d %H:%M:%S'):
+        try:
+            return datetime.strptime(v, fmt).date().isoformat()
+        except ValueError:
+            pass
+    raise ExcelError('日期無效，請使用 Excel 日期或 YYYY-MM-DD。')
+
+def integer(value):
+    if value in (None, ''):
+        return 0
+    v = text(value).replace(',', '')
+    if not re.fullmatch(r'\d+(?:\.0+)?', v):
+        raise ExcelError('數量必須為非負整數。')
+    number = int(float(v))
+    if number > 2_147_483_647:
+        raise ExcelError('數量超出可接受範圍。')
+    return number
+
+def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=50000):
+    aliases = aliases or {}
+    file.seek(0, 2)
+    if file.tell() > max_bytes:
+        raise ExcelError(f'檔案超過 {max_bytes // (1024 * 1024)} MB。')
+    file.seek(0)
+    try:
+        with zipfile.ZipFile(file) as archive:
+            if len(archive.infolist()) > 2000 or sum(i.file_size for i in archive.infolist()) > 200 * 1024 * 1024:
+                raise ExcelError('Excel 解壓後過大或包含過多項目。')
+            if '[Content_Types].xml' not in archive.namelist():
+                raise ExcelError('不是有效的 .xlsx 檔案。')
+    except zipfile.BadZipFile as exc:
+        raise ExcelError('無法讀取 Excel，請確認為未加密的 .xlsx 檔。') from exc
+    file.seek(0)
+    try:
+        book = load_workbook(file, data_only=False, keep_links=False)
+    except Exception as exc:
+        raise ExcelError('Excel 結構無法讀取，請重新另存為 .xlsx。') from exc
+    try:
+        found, warnings, prepared = {}, [], {}
+        for sheet in book:
+            if sheet.max_column > 80 or sheet.max_row > max_rows + 1:
+                raise ExcelError(f'「{sheet.title}」超過欄數或列數上限（{max_rows} 列）。')
+            headers = {text(c.value): c.column - 1 for c in sheet[1] if text(c.value)}
+            kind = None
+            if set(HEADERS['voice']).issubset(headers):
+                kind = 'voice'
+            elif set(HEADERS['execution']).issubset(headers):
+                kind = 'execution'
+            elif set(HEADERS['content']).issubset(headers):
+                kind = 'content'
+            elif set(HEADERS['competitor']).issubset(headers):
+                kind = 'competitor'
+            if not kind:
+                warnings.append(f'略過非資料工作表：{sheet.title}')
+                continue
+            if kind in found:
+                raise ExcelError(f'有多張相同類型的工作表：{found[kind]}、{sheet.title}。')
+            if len(headers) != sum(bool(text(c.value)) for c in sheet[1]):
+                raise ExcelError(f'「{sheet.title}」有重複欄名。')
+            found[kind] = sheet.title
+            rows = []
+            for row in sheet.iter_rows(min_row=2):
+                if not any(c.value is not None for c in row):
+                    continue
+                if any(c.data_type == 'f' for c in row):
+                    raise ExcelError(f'「{sheet.title}」第 {row[0].row} 列含公式，請貼上為值後上傳。')
+                rows.append(row)
+            prepared[kind] = (headers, rows)
+        missing = set(HEADERS) - set(prepared)
+        if missing:
+            names = {'voice': '品牌聲量', 'content': '內文一覽', 'competitor': '競品聲量', 'execution': '平衡置入'}
+            raise ExcelError('缺少工作表或欄名不符：' + '、'.join(names[k] for k in sorted(missing)) + '。請下載範本比對欄位。')
+
+        def value(row, cols, name):
+            return row[cols[name]].value if name in cols else None
+
+        def link(row, cols):
+            explicit = text(value(row, cols, '原文連結') or value(row, cols, '網址'))
+            cell = row[cols['標題']]
+            raw = explicit or (cell.hyperlink.target if cell.hyperlink else '')
+            return raw if canonical_url(raw) else ''
+
+        def checked(row, cols):
+            title = text(value(row, cols, '標題'))
+            plat = text(value(row, cols, '網站'))
+            if not title or not plat:
+                raise ExcelError('網站與標題不可空白。')
+            if len(plat) > 100:
+                raise ExcelError('網站名稱過長。')
+            return {'platform': PLATFORMS.get(plat.casefold(), plat), 'board': text(value(row, cols, '版面')), 'title': title, 'url': link(row, cols)}
+
+        by_url, by_title = defaultdict(list), defaultdict(list)
+        cols, rows = prepared['content']
+        for row in rows:
+            try:
+                item = checked(row, cols)
+                item.update(body=text(value(row, cols, '內文')), original_rating=text(value(row, cols, '評價')) or '未分類')
+                if len(item['original_rating']) > 100:
+                    raise ExcelError('評價不可超過 100 字。')
+                if item['url']:
+                    by_url[canonical_url(item['url'])].append(item)
+                by_title[(item['platform'], item['title'])].append(item)
+            except ExcelError as exc:
+                raise ExcelError(f'「{found["content"]}」第 {row[0].row} 列：{exc}') from exc
+
+        records, unknown, duplicates = [], Counter(), Counter()
+        seen_ids = set()
+        for kind in ('voice', 'competitor', 'execution'):
+            cols, rows = prepared[kind]
+            brands = [h for h in cols if h not in HEADERS['competitor'] and h not in ('紀錄ID', '原文連結', '網址')] if kind == 'competitor' else []
+            if kind == 'competitor' and not brands:
+                raise ExcelError('競品聲量表至少需要一個品牌欄位。')
+            for row in rows:
+                try:
+                    item = checked(row, cols)
+                    item['date'] = parse_date(value(row, cols, '日期' if kind == 'execution' else '開題日期'), book.epoch)
+                    if kind == 'voice':
+                        matches = by_url.get(canonical_url(item['url']), []) if item['url'] else []
+                        if not matches:
+                            matches = by_title.get((item['platform'], item['title']), [])
+                        if len(matches) == 1:
+                            item.update(body=matches[0]['body'], original_rating=matches[0]['original_rating'])
+                        else:
+                            item.update(body='', original_rating='未分類')
+                            warnings.append(f'「{found[kind]}」第 {row[0].row} 列：內文無法唯一關聯，請補原文連結。')
+                        item['rating'] = aliases.get(item['original_rating'], item['original_rating'])
+                        if item['original_rating'] not in STANDARD_RATINGS and item['original_rating'] not in aliases:
+                            unknown[item['original_rating']] += 1
+                        item['sentiment_counts'] = {h: integer(value(row, cols, h)) for h in STANDARD_RATINGS}
+                        item['replies'] = integer(value(row, cols, '回應總數'))
+                    elif kind == 'competitor':
+                        item['brands'] = {h: integer(value(row, cols, h)) for h in brands}
+                        item['replies'] = integer(value(row, cols, '回應總數'))
+                    else:
+                        item.update(account=text(value(row, cols, '帳號')), body=text(value(row, cols, '內文')), rating=text(value(row, cols, '評價')), status=text(value(row, cols, '已置入')))
+                        if len(item['rating']) > 100:
+                            raise ExcelError('評價不可超過 100 字。')
+                    explicit_id = text(value(row, cols, '紀錄ID'))
+                    if explicit_id:
+                        unique_id = (kind, explicit_id)
+                        if unique_id in seen_ids:
+                            raise ExcelError('紀錄ID 重複，請修正。')
+                        seen_ids.add(unique_id)
+                        identity = ['id', explicit_id]
+                    elif kind == 'execution':
+                        identity = [item['url'], item['platform'], item['date'], item['account'], item['body']]
+                    else:
+                        identity = ['url', canonical_url(item['url'])] if item['url'] else [item['date'], item['platform'], item['title']]
+                    base = fingerprint([kind, identity])
+                    duplicates[(kind, base)] += 1
+                    ordinal = duplicates[(kind, base)]
+                    key = fingerprint([base, ordinal])
+                    if ordinal > 1:
+                        warnings.append(f'「{found[kind]}」第 {row[0].row} 列：重複來源已保留為獨立紀錄，建議加入穩定的紀錄ID。')
+                    records.append({'kind': kind, 'key': key, 'payload': item})
+                except ExcelError as exc:
+                    raise ExcelError(f'「{found[kind]}」第 {row[0].row} 列：{exc}') from exc
+        if len(unknown) > 100:
+            raise ExcelError('未識別評價類別過多，請先整理評價欄。')
+        review = [{'source': label, 'count': count, 'suggestions': [s for s in STANDARD_RATINGS if len(label) == len(s) == 2 and label[0] == s[0] and label[1] != s[1]]} for label, count in sorted(unknown.items())]
+        return records, {'ratings': review, 'warnings': warnings[:100], 'sheets': found, 'counts': dict(Counter(r['kind'] for r in records)), 'date_from': min((r['payload']['date'] for r in records), default=''), 'date_to': max((r['payload']['date'] for r in records), default='')}
+    finally:
+        book.close()
+        file.seek(0)

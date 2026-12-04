@@ -1,0 +1,234 @@
+import io
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from listening.forms import AccountForm
+from listening.models import AuditEvent, ImportVersion, Project, RecordRevision, SentimentAlias, User
+from listening.services import publish_import, restore_version, stage_import
+from listening.views import csv_safe, trend
+from .factories import workbook_bytes
+
+@override_settings(STORAGES={'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'}, 'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'}})
+class AppTests(TestCase):
+    def setUp(self):
+        self.media = tempfile.TemporaryDirectory()
+        self.media_override = override_settings(MEDIA_ROOT=self.media.name)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(self.media.cleanup)
+        self.customer = User.objects.create_user('client', password='Test-only-Password-482!', role='customer')
+        self.employee = User.objects.create_user('employee', password='Test-only-Password-482!', role='employee')
+        self.manager = User.objects.create_user('manager', password='Test-only-Password-482!', role='admin')
+        self.project = Project.objects.create(name='LG 測試專案', client='測試客戶')
+        self.project.members.add(self.customer, self.employee)
+        self.other = Project.objects.create(name='其他客戶機密', client='其他客戶')
+
+    def stage(self, **kwargs):
+        self.project.refresh_from_db()
+        return stage_import(self.project, self.employee, SimpleUploadedFile('daily.xlsx', workbook_bytes(**kwargs)))
+
+    def publish(self, **kwargs):
+        version = self.stage(**kwargs)
+        publish_import(version, self.employee, {'負面': '負評'})
+        self.project.refresh_from_db()
+        version.refresh_from_db()
+        return version
+
+    def test_staging_never_changes_customer_data(self):
+        self.stage()
+        self.project.refresh_from_db()
+        self.assertIsNone(self.project.current_version)
+        self.assertEqual(RecordRevision.objects.count(), 0)
+
+    def test_publication_requires_explicit_sentiment_confirmation(self):
+        version = self.stage()
+        with self.assertRaises(ValidationError):
+            publish_import(version, self.employee, {})
+        self.project.refresh_from_db()
+        self.assertIsNone(self.project.current_version)
+
+    def test_repeated_full_upload_reuses_revisions(self):
+        self.publish()
+        second = self.publish()
+        self.assertEqual(RecordRevision.objects.count(), 3)
+        self.assertEqual(second.summary, {'added': 0, 'changed': 0, 'removed': 0, 'unchanged': 3})
+        self.assertEqual(SentimentAlias.objects.get(project=self.project, source='負面').target, '負評')
+
+    def test_changed_replies_create_only_one_revision_and_restore(self):
+        old = self.publish(replies=5)
+        new = self.publish(replies=15)
+        self.assertEqual(new.summary['changed'], 1)
+        self.assertEqual(RecordRevision.objects.count(), 4)
+        restore_version(old, self.employee)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.current_version_id, old.pk)
+        self.assertEqual(self.project.current_version.records.get(kind='voice').payload['replies'], 5)
+        self.assertTrue(AuditEvent.objects.filter(action='version_restored').exists())
+
+    def test_missing_records_require_removal_confirmation(self):
+        self.publish()
+        draft = self.stage(voice=False)
+        self.assertEqual(draft.summary['removed'], 1)
+        with self.assertRaises(ValidationError):
+            publish_import(draft, self.employee, {})
+        publish_import(draft, self.employee, {}, confirm_removed=True)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.current_version.records.filter(kind='voice').count(), 0)
+
+    def test_stale_draft_cannot_replace_concurrent_publication(self):
+        a = self.stage(replies=1)
+        b = self.stage(replies=2)
+        publish_import(a, self.employee, {'負面': '負評'})
+        with self.assertRaisesRegex(ValidationError, '其他人已更新'):
+            publish_import(b, self.employee, {'負面': '負評'})
+
+    def test_published_version_cannot_be_published_twice(self):
+        version = self.publish()
+        with self.assertRaises(ValidationError):
+            publish_import(version, self.employee, {})
+
+    def test_customer_cannot_call_write_services(self):
+        version = self.publish()
+        with self.assertRaises(PermissionDenied):
+            restore_version(version, self.customer)
+        with self.assertRaises(PermissionDenied):
+            stage_import(self.project, self.customer, SimpleUploadedFile('x.xlsx', workbook_bytes()))
+
+    def test_customer_scope_applies_to_every_read_endpoint(self):
+        version = self.publish()
+        self.client.force_login(self.customer)
+        for url in [reverse('project_data', args=[self.other.pk]), reverse('history', args=[self.other.pk]), reverse('export_csv', args=[self.other.pk]), reverse('download_original', args=[self.other.pk, version.pk]), reverse('record_detail', args=[self.other.pk, version.records.first().pk])]:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 404)
+        response = self.client.get(reverse('projects'))
+        self.assertNotContains(response, self.other.name)
+
+    def test_customer_is_read_only_even_with_forged_post(self):
+        draft = self.stage()
+        self.client.force_login(self.customer)
+        for name, args in [('upload', [self.project.pk]), ('download_template', [self.project.pk]), ('import_review', [self.project.pk, draft.pk]), ('restore', [self.project.pk, draft.pk])]:
+            with self.subTest(name=name):
+                response = self.client.post(reverse(name, args=args), {'confirm_scope': 'on'})
+                self.assertEqual(response.status_code, 403)
+
+    def test_customer_cannot_view_or_download_draft(self):
+        draft = self.stage()
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get(reverse('download_original', args=[self.project.pk, draft.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse('project_data', args=[self.project.pk]), {'version': str(draft.pk)}).status_code, 404)
+        self.assertNotContains(self.client.get(reverse('history', args=[self.project.pk])), draft.short_id)
+
+    def test_private_file_has_no_public_media_route(self):
+        version = self.publish()
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get('/media/' + version.original_file.name).status_code, 404)
+        result = self.client.get(reverse('download_original', args=[self.project.pk, version.pk]))
+        self.assertEqual(result.status_code, 200)
+        self.assertIn('no-store', result['Cache-Control'])
+        self.assertEqual(b''.join(result.streaming_content)[:2], b'PK')
+
+    def test_employee_cannot_access_unassigned_projects_or_admin(self):
+        self.client.force_login(self.employee)
+        self.assertEqual(self.client.get(reverse('upload', args=[self.other.pk])).status_code, 404)
+        for name in ('accounts', 'account_create', 'project_create', 'audit'):
+            self.assertEqual(self.client.get(reverse(name)).status_code, 403)
+
+    def test_authentication_and_csrf_enforced(self):
+        self.assertEqual(self.client.get(reverse('project_data', args=[self.project.pk])).status_code, 302)
+        browser = Client(enforce_csrf_checks=True)
+        browser.force_login(self.employee)
+        self.assertEqual(browser.post(reverse('upload', args=[self.project.pk])).status_code, 403)
+        self.assertEqual(browser.get(reverse('logout')).status_code, 405)
+
+    def test_disabled_account_loses_access(self):
+        self.client.force_login(self.customer)
+        self.customer.is_active = False
+        self.customer.save()
+        self.assertEqual(self.client.get(reverse('projects')).status_code, 302)
+
+    def test_dashboard_counts_and_brand_presence_not_original_count(self):
+        self.publish()
+        self.client.force_login(self.customer)
+        response = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['stats']['voice'], 1)
+        self.assertEqual(response.context['stats']['negative'], 1)
+        self.assertEqual(response.context['stats']['replies'], 5)
+        self.assertEqual(dict(response.context['brands']), {'LG': 1, '國際牌': 1})
+
+    def test_date_filter_search_and_invalid_range(self):
+        self.publish()
+        self.client.force_login(self.customer)
+        url = reverse('project_section', args=[self.project.pk, 'articles'])
+        self.assertEqual(self.client.get(url, {'start': '2026-12-02', 'end': '2026-12-03'}).context['stats']['voice'], 0)
+        self.assertEqual(self.client.get(url, {'search': '不存在'}).context['page'].paginator.count, 0)
+        self.assertEqual(self.client.get(url, {'start': '2026-12-03', 'end': '2026-12-01'}).status_code, 400)
+
+    def test_html_escaped_and_csv_formula_protected(self):
+        version = self.publish(body='<script>alert(1)</script>')
+        self.client.force_login(self.customer)
+        record = version.records.get(kind='voice')
+        response = self.client.get(reverse('record_detail', args=[self.project.pk, record.pk]))
+        self.assertContains(response, '&lt;script&gt;')
+        self.assertNotContains(response, '<script>alert(1)</script>')
+        for value in ('=1+1', '+1', '-2', '@SUM(A1)', '\t=3'):
+            self.assertTrue(csv_safe(value).startswith("'"))
+
+    def test_all_form_pages_render_for_manager(self):
+        self.client.force_login(self.manager)
+        for name, args in [('accounts', []), ('account_create', []), ('account_edit', [self.customer.pk]), ('project_create', []), ('project_edit', [self.project.pk]), ('audit', []), ('password_change', []), ('upload', [self.project.pk]), ('history', [self.project.pk])]:
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 200)
+
+    def test_manager_creates_hashed_account_and_project_grant(self):
+        self.client.force_login(self.manager)
+        response = self.client.post(reverse('account_create'), {'username': 'newclient', 'first_name': '新客戶', 'email': 'new@example.com', 'role': 'customer', 'is_active': 'on', 'password': 'Unique-Client-Test-958!', 'password_confirm': 'Unique-Client-Test-958!', 'projects': [self.project.pk]})
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username='newclient')
+        self.assertTrue(user.check_password('Unique-Client-Test-958!'))
+        self.assertNotEqual(user.password, 'Unique-Client-Test-958!')
+        self.assertTrue(self.project.members.filter(pk=user.pk).exists())
+
+    def test_last_admin_cannot_be_demoted(self):
+        form = AccountForm({'username': 'manager', 'first_name': '', 'email': 'admin@example.com', 'role': 'customer', 'is_active': 'on'}, instance=self.manager, actor=self.manager)
+        self.assertFalse(form.is_valid())
+        self.assertIn('role', form.errors)
+
+    def test_login_lockout_and_open_redirect_protection(self):
+        url = reverse('login')
+        response = self.client.post(url, {'username': 'client', 'password': 'Test-only-Password-482!', 'next': 'https://evil.example/'})
+        self.assertRedirects(response, reverse('projects'), fetch_redirect_response=False)
+        self.client.logout()
+        for _ in range(5):
+            self.client.post(url, {'username': 'client', 'password': 'wrong'})
+        response = self.client.post(url, {'username': 'client', 'password': 'Test-only-Password-482!'})
+        self.assertContains(response, '登入嘗試過多')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    @override_settings(EMAIL_HOST='')
+    def test_password_reset_reports_unconfigured_delivery(self):
+        response = self.client.post(reverse('password_reset'), {'email': 'a@example.com'})
+        self.assertContains(response, '尚未啟用寄信服務')
+
+    def test_retention_dry_run_and_shared_revision_preservation(self):
+        versions = [self.publish() for _ in range(3)]
+        old = timezone.now() - timedelta(days=45)
+        ImportVersion.objects.filter(pk__in=[v.pk for v in versions]).update(created_at=old)
+        call_command('prune_imports', stdout=io.StringIO())
+        self.assertEqual(ImportVersion.objects.count(), 3)
+        call_command('prune_imports', apply=True, stdout=io.StringIO())
+        self.project.refresh_from_db()
+        self.assertTrue(ImportVersion.objects.filter(pk=self.project.current_version_id).exists())
+        self.assertEqual(RecordRevision.objects.count(), 3)
+
+    def test_week_and_month_boundaries(self):
+        rows = [{'date': '2026-12-06'}, {'date': '2026-12-07'}]
+        weekly = trend(rows, date(2026, 12, 1), date(2026, 12, 8), 'week')
+        self.assertEqual([r['value'] for r in weekly], [1, 1])
+        self.assertEqual(trend(rows, date(2026, 12, 1), date(2026, 12, 8), 'month')[0]['value'], 2)

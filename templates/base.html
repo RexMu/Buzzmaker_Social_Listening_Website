@@ -1,0 +1,17 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#c90b18"><title>{% block title %}Social Listening｜博創行銷{% endblock %}</title><link rel="stylesheet" href="{% static 'listening/app.css' %}"><link rel="stylesheet" href="{% static 'listening/site.css' %}"><script src="{% static 'listening/app.js' %}" defer></script></head>
+<body><a class="skip-link" href="#main">跳至主要內容</a><div id="app"><div class="bm-product">
+{% block layout %}
+<div class="bm-shell"><header class="bm-sidebar"><a class="bm-brand" href="{% url 'projects' %}" aria-label="博創行銷，返回專案列表"><img class="bm-official-logo" src="{% static 'listening/logo.png' %}" alt="BuzzMaker 博創行銷" width="834" height="325"></a>
+<nav class="bm-nav" aria-label="主要選單">
+{% if project %}
+<a href="{% url 'project_data' project.pk %}{% if version_arg %}?{{ version_arg }}{% endif %}" {% if section == 'overview' %}aria-current="page"{% endif %}>聲量總覽</a>
+<a href="{% url 'project_section' project.pk 'articles' %}{% if version_arg %}?{{ version_arg }}{% endif %}" {% if section == 'articles' %}aria-current="page"{% endif %}>文章明細</a>
+<a href="{% url 'project_section' project.pk 'competition' %}{% if version_arg %}?{{ version_arg }}{% endif %}" {% if section == 'competition' %}aria-current="page"{% endif %}>競品分析</a>
+<a href="{% url 'project_section' project.pk 'execution' %}{% if version_arg %}?{{ version_arg }}{% endif %}" {% if section == 'execution' %}aria-current="page"{% endif %}>平衡置入</a>
+<a href="{% url 'history' project.pk %}" {% if section == 'history' %}aria-current="page"{% endif %}>版本紀錄</a>
+{% if can_write %}<a href="{% url 'upload' project.pk %}" {% if section == 'upload' %}aria-current="page"{% endif %}>上傳更新</a>{% endif %}
+{% else %}<a href="{% url 'projects' %}" {% if page_group == 'projects' %}aria-current="page"{% endif %}>專案列表</a>{% if user.is_manager %}<a href="{% url 'accounts' %}" {% if page_group == 'accounts' %}aria-current="page"{% endif %}>帳號與授權</a><a href="{% url 'audit' %}" {% if page_group == 'audit' %}aria-current="page"{% endif %}>操作紀錄</a>{% endif %}{% endif %}
+</nav><div class="account-menu"><details><summary aria-label="帳號選單"><span class="bm-avatar">{{ user.display_name|slice:':1' }}</span></summary><div class="account-popover"><b>{{ user.display_name }}</b><p>{{ user.get_role_display }}</p><a href="{% url 'projects' %}">切換專案</a>{% if user.is_manager %}<a href="{% url 'accounts' %}">帳號與授權</a>{% endif %}<a href="{% url 'password_change' %}">修改密碼</a><form action="{% url 'logout' %}" method="post">{% csrf_token %}<button type="submit">登出</button></form></div></details></div></header>
+<div class="bm-workspace"><div class="bm-topbar"><div class="bm-breadcrumb"><a href="{% url 'projects' %}">工作空間</a>{% if project %}<span>/</span>{{ project.name }}{% endif %}</div><span class="bm-top-meta">BUZZMAKER / Social Listening</span></div><main class="bm-main" id="main">{% include 'messages.html' %}{% block content %}{% endblock %}</main><footer class="bm-footer"><span>BUZZMAKER · 讓每個聲音，都有影響力。</span><span>Social Listening</span></footer></div></div>
+{% endblock %}</div></div></body></html>

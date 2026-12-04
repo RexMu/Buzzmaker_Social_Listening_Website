@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3
+.env
+.env.*
+!.env.example
+private-media/
+staticfiles/
+backups/
+*.xlsx
+*.dump
+*.tar.gz
+.coverage
+htmlcov/
+test-results/
+playwright-report/

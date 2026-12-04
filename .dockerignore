@@ -1,0 +1,9 @@
+.git
+.venv
+.env*
+private-media
+backups
+*.sqlite3
+*.xlsx
+__pycache__
+test-results

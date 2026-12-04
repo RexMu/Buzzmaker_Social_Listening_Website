@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<section class="bm-panel auth-panel"><p class="bm-eyebrow">SOCIAL LISTENING</p><h1>{% block auth_title %}帳號設定{% endblock %}</h1>{% block auth_content %}<form method="post" class="editor-form">{% csrf_token %}{{ form.as_p }}<button class="bm-button bm-primary" type="submit">確認送出</button></form>{% endblock %}</section>{% endblock %}

@@ -1,0 +1,91 @@
+name: Verify application and Docker
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  application:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: buzzmaker_test
+          POSTGRES_USER: buzzmaker
+          POSTGRES_PASSWORD: ci-ephemeral-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U buzzmaker -d buzzmaker_test"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DEBUG: "1"
+      DJANGO_SECRET_KEY: ci-only-ephemeral-test-key-not-for-any-production-deployment-123456
+      PUBLIC_URL: http://localhost:2004
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_DB: buzzmaker_test
+      POSTGRES_USER: buzzmaker
+      POSTGRES_PASSWORD: ci-ephemeral-only
+      E2E: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install application and browser tools
+        run: |
+          pip install -r requirements.txt playwright
+          playwright install --with-deps chromium
+      - name: Django checks and migration consistency
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run --verbosity 3
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput
+      - name: PostgreSQL authorization and import tests
+        run: python manage.py test listening.tests --verbosity 2
+      - name: HTTPS production configuration checks
+        env:
+          DEBUG: "0"
+          PUBLIC_URL: https://listening.example.test
+        run: python manage.py check --deploy --fail-level ERROR
+      - name: Browser smoke on port 2004
+        run: |
+          python manage.py runserver 127.0.0.1:2004 --noreload > /tmp/buzzmaker-server.log 2>&1 &
+          python -c "import time,urllib.request; time.sleep(2); urllib.request.urlopen('http://127.0.0.1:2004/health/')"
+          python scripts/e2e.py
+      - name: Upload browser captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-captures
+          path: test-results/
+      - name: Server diagnostics on failure
+        if: failure()
+        run: cat /tmp/buzzmaker-server.log || true
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare ephemeral environment
+        run: |
+          python - <<'PY'
+          import secrets
+          from pathlib import Path
+          Path('.env').write_text('DJANGO_SECRET_KEY='+secrets.token_urlsafe(64)+'\nPOSTGRES_PASSWORD='+secrets.token_urlsafe(32)+'\nPUBLIC_URL=http://localhost:2004\nAPP_BIND_IP=127.0.0.1\n')
+          PY
+      - name: Build and start the NAS stack
+        run: docker compose up --build -d --wait --wait-timeout 240
+      - name: Verify port 2004 and service health
+        run: |
+          curl --fail http://127.0.0.1:2004/health/
+          curl --fail -o /dev/null http://127.0.0.1:2004/accounts/login/
+          docker compose exec -T web python manage.py check
+      - name: Container diagnostics
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Stop test containers
+        if: always()
+        run: docker compose down -v
