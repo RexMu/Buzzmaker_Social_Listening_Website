@@ -83,6 +83,13 @@ jobs:
           curl --fail http://127.0.0.1:2004/health/
           curl --fail -o /dev/null http://127.0.0.1:2004/accounts/login/
           docker compose exec -T web python manage.py check
+      - name: Export Synology Docker image tar (linux/amd64)
+        run: docker save -o buzzmaker-social-listening-amd64.tar buzzmaker-social-listening:latest
+      - name: Upload Synology Docker tar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: synology-docker-image
+          path: buzzmaker-social-listening-amd64.tar
       - name: Container diagnostics
         if: failure()
         run: docker compose logs --tail 100
