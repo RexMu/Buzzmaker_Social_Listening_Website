@@ -46,11 +46,14 @@ def parse_date(value, epoch):
         return value.isoformat()
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
-            return from_excel(value, epoch).date().isoformat()
+            parsed = from_excel(value, epoch)
+            parsed_date = parsed.date() if isinstance(parsed, datetime) else parsed
+            if 1990 <= parsed_date.year <= 2100:
+                return parsed_date.isoformat()
         except (ValueError, OverflowError, AttributeError):
             pass
     v = text(value)
-    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d', '%Y-%m-%d %H:%M:%S'):
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d', '%Y-%m-%d %H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y/%m/%d %H:%M', '%Y-%m-%dT%H:%M:%S'):
         try:
             return datetime.strptime(v, fmt).date().isoformat()
         except ValueError:
@@ -58,9 +61,9 @@ def parse_date(value, epoch):
     raise ExcelError('日期無效，請使用 Excel 日期或 YYYY-MM-DD。')
 
 def integer(value):
-    if value in (None, ''):
-        return 0
     v = text(value).replace(',', '')
+    if not v:
+        return 0
     if not re.fullmatch(r'\d+(?:\.0+)?', v):
         raise ExcelError('數量必須為非負整數。')
     number = int(float(v))
@@ -90,9 +93,8 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
     try:
         found, warnings, prepared = {}, [], {}
         for sheet in book:
-            if sheet.max_column > 80 or sheet.max_row > max_rows + 1:
-                raise ExcelError(f'「{sheet.title}」超過欄數或列數上限（{max_rows} 列）。')
-            headers = {text(c.value): c.column - 1 for c in sheet[1] if text(c.value)}
+            header_cells = [c for c in sheet[1] if text(c.value)]
+            headers = {text(c.value): c.column - 1 for c in header_cells}
             kind = None
             if set(HEADERS['voice']).issubset(headers):
                 kind = 'voice'
@@ -105,18 +107,23 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
             if not kind:
                 warnings.append(f'略過非資料工作表：{sheet.title}')
                 continue
+            if len(header_cells) > 80:
+                raise ExcelError(f'「{sheet.title}」超過欄數上限（80 欄）。')
             if kind in found:
                 raise ExcelError(f'有多張相同類型的工作表：{found[kind]}、{sheet.title}。')
-            if len(headers) != sum(bool(text(c.value)) for c in sheet[1]):
+            if len(headers) != len(header_cells):
                 raise ExcelError(f'「{sheet.title}」有重複欄名。')
             found[kind] = sheet.title
+            max_col = max(headers.values()) + 1
             rows = []
-            for row in sheet.iter_rows(min_row=2):
-                if not any(c.value is not None for c in row):
+            for row in sheet.iter_rows(min_row=2, max_col=max_col):
+                if not any(c.value is not None and text(c.value) != '' for c in row):
                     continue
                 if any(c.data_type == 'f' for c in row):
                     raise ExcelError(f'「{sheet.title}」第 {row[0].row} 列含公式，請貼上為值後上傳。')
                 rows.append(row)
+                if len(rows) > max_rows:
+                    raise ExcelError(f'「{sheet.title}」超過列數上限（{max_rows} 列）。')
             prepared[kind] = (headers, rows)
         missing = set(HEADERS) - set(prepared)
         if missing:
@@ -172,6 +179,9 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
                             matches = by_title.get((item['platform'], item['title']), [])
                         if len(matches) == 1:
                             item.update(body=matches[0]['body'], original_rating=matches[0]['original_rating'])
+                        elif len(matches) > 1 and len({(m['body'], m['original_rating']) for m in matches}) == 1:
+                            item.update(body=matches[0]['body'], original_rating=matches[0]['original_rating'])
+                            warnings.append(f'「{found[kind]}」第 {row[0].row} 列：內文表有重複列（內容一致），已套用其一。')
                         else:
                             item.update(body='', original_rating='未分類')
                             warnings.append(f'「{found[kind]}」第 {row[0].row} 列：內文無法唯一關聯，請補原文連結。')
@@ -195,7 +205,7 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
                         seen_ids.add(unique_id)
                         identity = ['id', explicit_id]
                     elif kind == 'execution':
-                        identity = [item['url'], item['platform'], item['date'], item['account'], item['body']]
+                        identity = [canonical_url(item['url']), item['platform'], item['date'], item['account'], item['body']]
                     else:
                         identity = ['url', canonical_url(item['url'])] if item['url'] else [item['date'], item['platform'], item['title']]
                     base = fingerprint([kind, identity])

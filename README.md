@@ -63,6 +63,7 @@
    ```dotenv
    PUBLIC_URL=https://listening.example.com
    APP_BIND_IP=127.0.0.1
+   TRUST_CF_CONNECTING_IP=1
    ```
 
 5. 啟用 Tunnel profile：
@@ -130,7 +131,7 @@ docker compose exec web python manage.py prune_imports --days 30 --apply
 ```sh
 docker compose stop web cloudflared
 docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < /備份目錄/database.dump
-docker compose run --rm -T --no-deps --entrypoint sh web -c 'tar -C /app/private-media -xzf -' < /備份目錄/uploads.tar.gz
+docker compose run --rm -T --no-deps --entrypoint sh web -c 'find /app/private-media -mindepth 1 -delete && tar -C /app/private-media -xzf -' < /備份目錄/uploads.tar.gz
 docker compose --profile tunnel up -d
 ```
 

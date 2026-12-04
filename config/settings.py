@@ -17,7 +17,9 @@ public = urlparse(PUBLIC_URL)
 if public.scheme not in ('http', 'https') or not public.hostname or public.path not in ('', '/'):
     raise ImproperlyConfigured('PUBLIC_URL must be an http(s) origin, without a path.')
 ALLOWED_HOSTS = list(dict.fromkeys([public.hostname, 'localhost', '127.0.0.1'] + [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]))
-CSRF_TRUSTED_ORIGINS = [PUBLIC_URL]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([PUBLIC_URL] + [o.strip().rstrip('/') for o in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]))
+TRUST_CF_CONNECTING_IP = os.getenv('TRUST_CF_CONNECTING_IP', '0') == '1'
+ENABLE_DJANGO_ADMIN = os.getenv('ENABLE_DJANGO_ADMIN', '0') == '1'
 INSTALLED_APPS = ['django.contrib.admin', 'django.contrib.auth', 'django.contrib.contenttypes', 'django.contrib.sessions', 'django.contrib.messages', 'django.contrib.staticfiles', 'django.contrib.humanize', 'listening']
 MIDDLEWARE = ['django.middleware.security.SecurityMiddleware', 'whitenoise.middleware.WhiteNoiseMiddleware', 'django.contrib.sessions.middleware.SessionMiddleware', 'django.middleware.common.CommonMiddleware', 'django.middleware.csrf.CsrfViewMiddleware', 'django.contrib.auth.middleware.AuthenticationMiddleware', 'django.contrib.messages.middleware.MessageMiddleware', 'django.middleware.clickjacking.XFrameOptionsMiddleware']
 MIDDLEWARE += ['listening.middleware.PrivateResponseMiddleware']
@@ -62,6 +64,7 @@ SECURE_SSL_REDIRECT = public.scheme == 'https'
 SECURE_REDIRECT_EXEMPT = [r'^health/$']
 SECURE_HSTS_SECONDS = 2592000 if public.scheme == 'https' else 0
 SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'same-origin'
 X_FRAME_OPTIONS = 'DENY'
 PASSWORD_RESET_TIMEOUT = 3600
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
@@ -71,6 +74,8 @@ EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', '1') == '1'
 EMAIL_USE_SSL = os.getenv('EMAIL_USE_SSL', '0') == '1'
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured('EMAIL_USE_TLS and EMAIL_USE_SSL cannot both be enabled.')
 EMAIL_TIMEOUT = 15
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Social Listening <noreply@example.com>')
 LOGGING = {'version': 1, 'disable_existing_loggers': False, 'handlers': {'console': {'class': 'logging.StreamHandler'}}, 'root': {'handlers': ['console'], 'level': 'INFO'}}

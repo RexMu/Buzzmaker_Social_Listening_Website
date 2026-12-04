@@ -232,3 +232,75 @@ class AppTests(TestCase):
         weekly = trend(rows, date(2026, 12, 1), date(2026, 12, 8), 'week')
         self.assertEqual([r['value'] for r in weekly], [1, 1])
         self.assertEqual(trend(rows, date(2026, 12, 1), date(2026, 12, 8), 'month')[0]['value'], 2)
+
+    def test_download_sample_and_template_with_special_brand_chars(self):
+        from listening.excel import parse_workbook
+        self.project.primary_brand = 'LG/冷氣:2026*?'
+        self.project.save(update_fields=['primary_brand'])
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get(reverse('download_sample', args=[self.project.pk])).status_code, 403)
+        self.client.force_login(self.employee)
+        upload_page = self.client.get(reverse('upload', args=[self.project.pk]))
+        self.assertContains(upload_page, reverse('download_sample', args=[self.project.pk]))
+        template_resp = self.client.get(reverse('download_template', args=[self.project.pk]))
+        self.assertEqual(template_resp.status_code, 200)
+        self.assertEqual(b''.join(template_resp.streaming_content)[:2], b'PK')
+        sample_resp = self.client.get(reverse('download_sample', args=[self.project.pk]))
+        self.assertEqual(sample_resp.status_code, 200)
+        sample_bytes = b''.join(sample_resp.streaming_content)
+        records, review = parse_workbook(io.BytesIO(sample_bytes))
+        self.assertEqual(review['counts'], {'voice': 2, 'competitor': 1, 'execution': 1})
+        self.assertEqual(review['ratings'], [])
+        self.assertEqual(len(records), 4)
+
+    def test_project_edit_preserves_disabled_member_assignment(self):
+        self.customer.is_active = False
+        self.customer.save(update_fields=['is_active'])
+        self.client.force_login(self.manager)
+        response = self.client.get(reverse('project_edit', args=[self.project.pk]))
+        self.assertContains(response, '已停用')
+        post = self.client.post(reverse('project_edit', args=[self.project.pk]), {
+            'name': 'LG 測試專案更新',
+            'client': '測試客戶',
+            'primary_brand': 'LG',
+            'description': '更新說明',
+            'active': 'on',
+            'members': [self.customer.pk, self.employee.pk],
+        })
+        self.assertEqual(post.status_code, 302)
+        self.assertTrue(self.project.members.filter(pk=self.customer.pk).exists())
+
+    def test_rating_filter_does_not_zero_competitor_or_execution(self):
+        self.publish()
+        self.client.force_login(self.customer)
+        overview = self.client.get(reverse('project_data', args=[self.project.pk]), {'rating': '負評'})
+        self.assertEqual(overview.status_code, 200)
+        self.assertEqual(overview.context['stats']['voice'], 1)
+        self.assertEqual(overview.context['stats']['execution'], 1)
+        comp = self.client.get(reverse('project_section', args=[self.project.pk, 'competition']), {'rating': '負評'})
+        self.assertEqual(comp.status_code, 200)
+        self.assertEqual(dict(comp.context['brands']), {'LG': 1, '國際牌': 1})
+
+    @override_settings(TRUST_CF_CONNECTING_IP=True)
+    def test_login_lockout_uses_cf_connecting_ip_when_trusted(self):
+        url = reverse('login')
+        for _ in range(5):
+            self.client.post(url, {'username': 'client', 'password': 'wrong'}, HTTP_CF_CONNECTING_IP='203.0.113.10')
+        blocked = self.client.post(url, {'username': 'client', 'password': 'Test-only-Password-482!'}, HTTP_CF_CONNECTING_IP='203.0.113.10')
+        self.assertContains(blocked, '登入嘗試過多')
+        other_ip = self.client.post(url, {'username': 'client', 'password': 'Test-only-Password-482!'}, HTTP_CF_CONNECTING_IP='203.0.113.20')
+        self.assertEqual(other_ip.status_code, 302)
+
+    def test_security_headers_streaming_csv_and_historical_record_detail(self):
+        first = self.publish(replies=5)
+        self.publish(replies=12)
+        self.client.force_login(self.customer)
+        record = first.records.get(kind='voice')
+        detail = self.client.get(reverse('record_detail', args=[self.project.pk, record.pk]), {'version': str(first.pk)})
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn('Content-Security-Policy', detail)
+        self.assertEqual(detail.context['version_arg'], f'version={first.pk}')
+        csv_resp = self.client.get(reverse('export_csv', args=[self.project.pk]))
+        self.assertEqual(csv_resp.status_code, 200)
+        body = b''.join(csv_resp.streaming_content).decode('utf-8-sig')
+        self.assertIn('洗衣機推薦', body)

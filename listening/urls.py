@@ -24,6 +24,7 @@ urlpatterns = [
     path('projects/<int:project_id>/records/<int:record_id>/', views.record_detail, name='record_detail'),
     path('projects/<int:project_id>/upload/', views.upload, name='upload'),
     path('projects/<int:project_id>/template/', views.download_template, name='download_template'),
+    path('projects/<int:project_id>/sample/', views.download_sample, name='download_sample'),
     path('projects/<int:project_id>/history/', views.history, name='history'),
     path('projects/<int:project_id>/export/', views.export_csv, name='export_csv'),
     path('projects/<int:project_id>/imports/<uuid:version_id>/', views.import_review, name='import_review'),

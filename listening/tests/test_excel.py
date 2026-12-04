@@ -71,3 +71,34 @@ class ExcelParsingTests(unittest.TestCase):
         raw = mutate_workbook(workbook_bytes(), lambda w: setattr(w['LG聲量']['D2'], 'hyperlink', 'javascript:alert(1)'))
         records, _ = self.parse(raw)
         self.assertEqual(records[0]['payload']['url'], '')
+
+    def test_whitespace_integer_and_extended_datetime_formats(self):
+        def edit(w):
+            w['LG聲量']['A2'].value = '2026/12/01 14:30:00'
+            w['LG聲量']['E2'].value = '   '
+            w['平衡置入']['E2'].value = '2026-12-02 09:15'
+            # Simulate trailing formatted empty column beyond 80 columns
+            w['LG聲量'].cell(row=1, column=120).value = None
+        records, _ = self.parse(mutate_workbook(workbook_bytes(), edit))
+        voice = next(r['payload'] for r in records if r['kind'] == 'voice')
+        execution = next(r['payload'] for r in records if r['kind'] == 'execution')
+        self.assertEqual(voice['date'], '2026-12-01')
+        self.assertEqual(voice['replies'], 0)
+        self.assertEqual(execution['date'], '2026-12-02')
+
+    def test_identical_duplicate_content_rows_keep_body(self):
+        def add_dup(w):
+            sheet = w['LG內文一覽']
+            sheet.append(['Threads', '不同版面名稱', '洗衣機推薦', '洗衣機使用心得', '負面'])
+            sheet['C3'].hyperlink = 'https://www.threads.com/@author/post/post1'
+        records, review = self.parse(mutate_workbook(workbook_bytes(), add_dup))
+        voice = next(r['payload'] for r in records if r['kind'] == 'voice')
+        self.assertEqual(voice['body'], '洗衣機使用心得')
+        self.assertTrue(any('內容一致' in msg for msg in review['warnings']))
+
+    def test_execution_identity_uses_canonical_url(self):
+        raw_a = mutate_workbook(workbook_bytes(), lambda w: setattr(w['平衡置入']['C2'], 'hyperlink', 'https://www.threads.net/@a/post/1?utm_source=ig'))
+        raw_b = mutate_workbook(workbook_bytes(), lambda w: setattr(w['平衡置入']['C2'], 'hyperlink', 'https://threads.com/@a/post/1'))
+        key_a = next(r['key'] for r in self.parse(raw_a)[0] if r['kind'] == 'execution')
+        key_b = next(r['key'] for r in self.parse(raw_b)[0] if r['kind'] == 'execution')
+        self.assertEqual(key_a, key_b)

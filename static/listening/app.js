@@ -9,12 +9,22 @@
   document.querySelectorAll('form[data-confirm]').forEach(form => form.addEventListener('submit', event => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   }));
-  document.querySelectorAll('form[data-upload-form]').forEach(form => form.addEventListener('submit', () => {
+  document.querySelectorAll('form[data-upload-form]').forEach(form => {
     const button = form.querySelector('button[type=submit]');
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = '正在檢查 Excel…';
-  }));
+    const initialLabel = button ? button.textContent : '';
+    form.addEventListener('submit', () => {
+      if (!button) return;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.textContent = '正在檢查 Excel…';
+    });
+    window.addEventListener('pageshow', () => {
+      if (!button) return;
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = initialLabel;
+    });
+  });
   const host = document.getElementById('trend-chart');
   const source = document.getElementById('trend-data');
   if (!host || !source) return;

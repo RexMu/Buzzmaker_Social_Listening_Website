@@ -10,8 +10,14 @@ class StyledForm:
             if not isinstance(field.widget, (forms.CheckboxInput, forms.CheckboxSelectMultiple)):
                 field.widget.attrs['class'] = 'field-input'
 
+class MemberChoiceField(forms.ModelMultipleChoiceField):
+    def label_from_instance(self, obj):
+        suffix = '（已停用）' if not obj.is_active else ''
+        return f'{obj.display_name}（{obj.username}）{suffix}'
+
+
 class ProjectForm(StyledForm, forms.ModelForm):
-    members = forms.ModelMultipleChoiceField(label='可存取的客戶／員工', queryset=User.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    members = MemberChoiceField(label='可存取的客戶／員工', queryset=User.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
     class Meta:
         model = Project
         fields = ['name', 'client', 'primary_brand', 'description', 'active']
@@ -19,9 +25,13 @@ class ProjectForm(StyledForm, forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields['members'].queryset = User.objects.filter(is_active=True, is_superuser=False).exclude(role=User.Role.ADMIN).order_by('username')
+        base = User.objects.filter(is_superuser=False).exclude(role=User.Role.ADMIN)
         if self.instance.pk:
+            existing_ids = list(self.instance.members.values_list('pk', flat=True))
+            self.fields['members'].queryset = base.filter(Q(is_active=True) | Q(pk__in=existing_ids)).order_by('-is_active', 'username')
             self.fields['members'].initial = self.instance.members.all()
+        else:
+            self.fields['members'].queryset = base.filter(is_active=True).order_by('username')
         self.style_fields()
 
 class AccountForm(StyledForm, forms.ModelForm):
@@ -54,10 +64,13 @@ class AccountForm(StyledForm, forms.ModelForm):
             password_validation.validate_password(password, candidate)
         if self.actor and self.instance.pk == self.actor.pk and not data.get('is_active'):
             self.add_error('is_active', '不能停用目前登入的帳號。')
-        if self.instance.pk and self.instance.is_manager and (not data.get('is_active') or data.get('role') != User.Role.ADMIN) and not self.instance.is_superuser:
-            other_admins = User.objects.filter(is_active=True).exclude(pk=self.instance.pk).filter(Q(role=User.Role.ADMIN) | Q(is_superuser=True))
-            if not other_admins.exists():
-                self.add_error('role', '至少需要保留一位啟用的管理員。')
+        if self.instance.pk and self.instance.is_manager:
+            losing_manager = (not data.get('is_active')) or (not self.instance.is_superuser and data.get('role') != User.Role.ADMIN)
+            if losing_manager:
+                other_admins = User.objects.filter(is_active=True).exclude(pk=self.instance.pk).filter(Q(role=User.Role.ADMIN) | Q(is_superuser=True))
+                if not other_admins.exists():
+                    field = 'is_active' if not data.get('is_active') else 'role'
+                    self.add_error(field, '至少需要保留一位啟用的管理員。')
         return data
 
 class UploadForm(StyledForm, forms.Form):

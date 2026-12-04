@@ -65,10 +65,35 @@ def publish_import(version, actor, mappings, confirm_removed=False):
     if summary['removed'] and not confirm_removed:
         raise ValidationError('新版缺少舊紀錄，請先確認移除範圍。')
     revisions = []
-    for record in records:
-        payload = record['payload']
-        obj, _ = RecordRevision.objects.get_or_create(project=project, kind=record['kind'], record_key=record['key'], digest=fingerprint(payload), defaults={'date': payload['date'], 'platform': payload['platform'], 'rating': payload.get('rating', ''), 'payload': payload})
-        revisions.append(obj)
+    if records:
+        desired = [(record['kind'], record['key'], fingerprint(record['payload']), record['payload']) for record in records]
+        existing = {}
+        key_list = list({key for _, key, _, _ in desired})
+        for i in range(0, len(key_list), 1000):
+            for obj in RecordRevision.objects.filter(project=project, record_key__in=key_list[i:i + 1000]):
+                existing[(obj.kind, obj.record_key, obj.digest)] = obj
+        to_create, seen_new = [], set()
+        for kind, key, digest, payload in desired:
+            triple = (kind, key, digest)
+            if triple not in existing and triple not in seen_new:
+                seen_new.add(triple)
+                to_create.append(RecordRevision(
+                    project=project,
+                    kind=kind,
+                    record_key=key,
+                    digest=digest,
+                    date=payload['date'],
+                    platform=payload['platform'],
+                    rating=payload.get('rating', ''),
+                    payload=payload,
+                ))
+        if to_create:
+            RecordRevision.objects.bulk_create(to_create, batch_size=1000, ignore_conflicts=True)
+            new_keys = list({obj.record_key for obj in to_create})
+            for i in range(0, len(new_keys), 1000):
+                for obj in RecordRevision.objects.filter(project=project, record_key__in=new_keys[i:i + 1000]):
+                    existing[(obj.kind, obj.record_key, obj.digest)] = obj
+        revisions = [existing[(kind, key, digest)] for kind, key, digest, _ in desired]
     version.records.set(revisions)
     version.status = ImportVersion.Status.PUBLISHED
     version.published_at = timezone.now()
