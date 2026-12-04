@@ -15,43 +15,69 @@
 
 不含預設帳號、預設密碼、客戶 Excel 或正式專案資料。
 
-## Synology 首次部署
+## Synology 首次部署（匯入 `.tar` 映像檔，推薦）
 
-1. 安裝 Container Manager。將此專案下載或 clone 到 NAS，例如 `/volume1/docker/buzzmaker-social-listening`。
-2. 複製 `.env.example` 為 `.env`。產生兩組不同亂數，填入 `DJANGO_SECRET_KEY`（至少 50 字元）與 `POSTGRES_PASSWORD`。可以在任何有 Python 的電腦執行：
+透過事先建置好的 `buzzmaker-social-listening-amd64.tar`（適用 Synology DS723+ 等 x86_64／AMD64 機型），不需在 NAS 上下載套件或建置映像檔，只要準備三個檔案即可啟動：
+
+- `buzzmaker-social-listening-amd64.tar`（Docker 映像檔，可由 GitHub Actions 的 `synology-docker-image` Artifact 下載，或於具備 Docker 的電腦執行 `docker build --platform linux/amd64 -t buzzmaker-social-listening:latest . && docker save -o buzzmaker-social-listening-amd64.tar buzzmaker-social-listening:latest` 產生）
+- `compose.synology.yaml`（將其改名或於 Container Manager 指定使用）
+- `.env`（由 `.env.example` 複製並填寫參數）
+
+### 步驟 1：在 Synology 匯入映像檔
+
+1. 開啟 DSM 的 **Container Manager**（原 Docker 套件）。
+2. 點選左側 **映像檔（Image）** → 上方 **操作（Action）** → **匯入（Import）** → **從檔案新增（Add from file）**。
+3. 上傳並選取 `buzzmaker-social-listening-amd64.tar`，等待匯入完成。
+4. 確認映像檔清單中出現 `buzzmaker-social-listening:latest`。
+
+### 步驟 2：準備專案資料夾與 `.env`
+
+1. 在 NAS 建立專案資料夾，例如 `/volume1/docker/buzzmaker-social-listening`。
+2. 將 `compose.synology.yaml`（改名為 `compose.yaml`，或保留原檔名並在指令加上 `-f compose.synology.yaml`）與 `.env.example` 放入該資料夾。
+3. 複製 `.env.example` 為 `.env`，產生兩組不同亂數填入 `DJANGO_SECRET_KEY`（至少 50 字元）與 `POSTGRES_PASSWORD`。可在任何有 Python 的電腦執行：
 
    ```sh
    python -c "import secrets; print(secrets.token_urlsafe(64))"
    ```
 
-3. 初次要從區網測試時，先設定：
+4. 初次要從區網測試時，先於 `.env` 設定：
 
    ```dotenv
    PUBLIC_URL=http://你的NAS區網IP:2004
    APP_BIND_IP=0.0.0.0
+   TRUST_CF_CONNECTING_IP=0
    ```
 
    將 `你的NAS區網IP` 換成真實 IP；請勿在路由器做公網 port forwarding。
 
-4. 透過 Container Manager 的「專案」從此資料夾建立，使用 `compose.yaml`；或在 NAS 專案目錄執行：
+### 步驟 3：啟動專案與建立第一位管理員
+
+1. 在 Container Manager 點選左側 **專案（Project）** → **新增（Create）**：
+   - 專案名稱：`buzzmaker-social-listening`
+   - 路徑：選擇 `/volume1/docker/buzzmaker-social-listening`
+   - 來源：選擇「使用現有的 docker-compose.yml」（若保留原檔名則將 `compose.synology.yaml` 內容貼入）
+   - 依指示完成建立並啟動。
+   - 若透過 SSH 終端機操作，於專案目錄執行：
 
    ```sh
-   docker compose up -d --build
-   docker compose ps
+   docker compose -f compose.synology.yaml up -d
+   docker compose -f compose.synology.yaml ps
    ```
 
-5. 建立第一位管理員（互動輸入密碼，不放在指令或 `.env`）：
+   > `compose.synology.yaml` 的 `web` 服務設定了 `pull_policy: never`，會直接使用步驟 1 匯入的本機映像檔，不會嘗試從外部下載或重新建置。資料庫（`postgres:16-alpine`）與選用的 `cloudflared` 映像檔會在首次啟動時自動拉取。
+
+2. 建立第一位管理員（互動輸入密碼，不放在指令或 `.env`）：
 
    ```sh
-   docker compose exec web python manage.py create_admin
+   docker compose -f compose.synology.yaml exec web python manage.py create_admin
    ```
 
-   也可從 Container Manager 的 web 容器終端機執行 `python manage.py create_admin`。
+   也可在 Container Manager → **容器（Container）** → 點選 `web` 容器 → **開啟終端機（Open Terminal）** → 新增 bash/sh 後執行 `python manage.py create_admin`。
 
-6. 開啟 `http://你的NAS區網IP:2004`，登入後依序新增專案、員工／客戶帳號、設定可存取專案。
-7. 員工或管理員進入專案上傳 Excel，確認評價、期間與差異後發布。客戶只會看到成功發布版本。
+3. 開啟 `http://你的NAS區網IP:2004`，登入後依序新增專案、員工／客戶帳號、設定可存取專案。
+4. 員工或管理員進入專案後，可於「上傳更新」頁面下載範例格式（含示範資料）或空白範本，上傳每日完整 Excel 並確認評價、期間與差異後發布。客戶只會看到已成功發布的版本。
 
-映像建置與執行都可在 NAS 完成，不需要另外一台電腦持續開機。建議避免在 NAS 執行大量備份／索引時同時建置映像。
+> 若改為直接在 NAS 上由原始碼建置（不使用 `.tar` 檔），可將整個 Git 專案下載到 NAS，使用原本的 `compose.yaml` 執行 `docker compose up -d --build`。
 
 ## Cloudflare Tunnel
 
@@ -69,10 +95,10 @@
 5. 啟用 Tunnel profile：
 
    ```sh
-   docker compose --profile tunnel up -d --build
+   docker compose -f compose.synology.yaml --profile tunnel up -d
    ```
 
-若 Container Manager 未提供 profile 選項，可從終端機執行上述指令，或在其專案環境中設定 `COMPOSE_PROFILES=tunnel`。
+若 Container Manager 圖形介面未提供 profile 選項，可於 `.env` 補上一行 `COMPOSE_PROFILES=tunnel` 後在 Container Manager 重新建置／啟動專案，或從 SSH 終端機執行上述指令。
 
 系統會依 `PUBLIC_URL` 設定 HTTPS cookie、CSRF origin、主機檢查及 HTTPS 轉址。公開 hostname、`PUBLIC_URL` 必須一致。Cloudflare 不取代網站帳號與專案權限。登入與資料頁送出 `private, no-store`，請勿另設 Cache Everything 規則快取它們。資料庫沒有對外 port，NAS DSM 管理頁不需要接上這個 Tunnel。
 
@@ -140,6 +166,19 @@ docker compose --profile tunnel up -d
 填寫 `.env` 的 SMTP 設定後重建 web 容器。未設定時，忘記密碼頁會明確提示聯絡管理員；管理員仍可於帳號管理設定新密碼。SMTP 密碼與 Tunnel token 不可提交 GitHub。
 
 ## 更新與檢查
+
+使用 `.tar` 映像檔更新版本時：
+
+1. 先執行一次備份（`sh scripts/backup.sh /volume1/backup/buzzmaker`）。
+2. 在 Synology Container Manager → **映像檔（Image）** → **操作（Action）** → **匯入（Import）**，匯入新版 `buzzmaker-social-listening-amd64.tar`（覆蓋 `buzzmaker-social-listening:latest`）。
+3. 在 Container Manager → **專案（Project）** 重新啟動專案，或在 NAS 專案目錄執行：
+
+```sh
+docker compose -f compose.synology.yaml --profile tunnel up -d --force-recreate web
+docker compose -f compose.synology.yaml logs --tail 100 web
+```
+
+若採原始碼直接於 NAS 建置，則執行：
 
 ```sh
 git pull --ff-only

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run from the project directory. Keep an additional copy off this NAS.
+# 請於專案目錄執行，並將備份額外保存一份至這台 NAS 以外的裝置。
 set -eu
 umask 077
 backup_base=${1:-./backups}

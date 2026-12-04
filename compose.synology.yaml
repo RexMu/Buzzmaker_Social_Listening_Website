@@ -1,0 +1,75 @@
+# Synology Container Manager 專用部署設定（搭配已匯入的 buzzmaker-social-listening-amd64.tar 映像檔，不需在 NAS 建置）
+name: buzzmaker-social-listening
+services:
+  # PostgreSQL 資料庫服務（僅限內部網路存取，不對外開放連接埠）
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-buzzmaker}
+      POSTGRES_USER: ${POSTGRES_USER:-buzzmaker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      TZ: Asia/Taipei
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [backend]
+  # Django 網站應用程式（直接使用匯入的 tar 映像檔，固定使用 2004 連接埠）
+  web:
+    image: buzzmaker-social-listening:latest
+    pull_policy: never
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DEBUG: "0"
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-buzzmaker}
+      POSTGRES_USER: ${POSTGRES_USER:-buzzmaker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MEDIA_ROOT: /app/private-media
+      TZ: Asia/Taipei
+    ports:
+      - "${APP_BIND_IP:-127.0.0.1}:2004:2004"
+    volumes:
+      - uploads:/app/private-media
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2004/health/', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      start_period: 60s
+      retries: 3
+    networks: [backend, edge]
+  # 選用：Cloudflare Tunnel 對外安全通道（設定 COMPOSE_PROFILES=tunnel 或搭配 --profile tunnel 啟用）
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web:
+        condition: service_healthy
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [edge]
+volumes:
+  database:
+  uploads:
+networks:
+  backend:
+    internal: true
+  edge:

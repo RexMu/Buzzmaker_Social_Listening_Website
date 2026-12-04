@@ -1,4 +1,4 @@
-"""Bounded, value-only XLSX parser. No database or web dependencies."""
+"""具上限保護且僅讀取數值的 XLSX 解析器，不依賴資料庫或網頁框架。"""
 import hashlib
 import json
 import re

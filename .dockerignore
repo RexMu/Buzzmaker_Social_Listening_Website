@@ -5,5 +5,7 @@ private-media
 backups
 *.sqlite3
 *.xlsx
+*.tar
+*.tar.gz
 __pycache__
 test-results

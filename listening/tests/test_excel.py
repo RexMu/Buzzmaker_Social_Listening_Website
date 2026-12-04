@@ -77,7 +77,7 @@ class ExcelParsingTests(unittest.TestCase):
             w['LG聲量']['A2'].value = '2026/12/01 14:30:00'
             w['LG聲量']['E2'].value = '   '
             w['平衡置入']['E2'].value = '2026-12-02 09:15'
-            # Simulate trailing formatted empty column beyond 80 columns
+            # 模擬超過第 80 欄的空白格式儲存格
             w['LG聲量'].cell(row=1, column=120).value = None
         records, _ = self.parse(mutate_workbook(workbook_bytes(), edit))
         voice = next(r['payload'] for r in records if r['kind'] == 'voice')

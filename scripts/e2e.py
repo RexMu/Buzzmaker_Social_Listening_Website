@@ -1,4 +1,4 @@
-"""CI-only browser smoke test using synthetic data and random passwords."""
+"""僅供 CI 執行的瀏覽器冒煙測試，使用合成資料與隨機密碼。"""
 import os
 import sys
 import tempfile

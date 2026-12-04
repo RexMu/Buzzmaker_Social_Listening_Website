@@ -1,4 +1,4 @@
-# Resolve the latest security patches within supported release families.
+# 在支援的版本系列中安裝最新的安全性修補版本。
 Django>=5.2,<5.3
 openpyxl>=3.1.5,<4
 psycopg[binary]>=3.2,<4

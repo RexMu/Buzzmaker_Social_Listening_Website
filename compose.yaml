@@ -1,5 +1,7 @@
+# BuzzMaker Social Listening 完整專案部署設定（支援直接建置或使用已匯入的 tar 映像檔）
 name: buzzmaker-social-listening
 services:
+  # PostgreSQL 資料庫服務（僅限內部網路存取，不對外開放連接埠）
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -16,7 +18,9 @@ services:
       timeout: 5s
       retries: 12
     networks: [backend]
+  # Django 網站應用程式（固定使用 2004 連接埠）
   web:
+    image: buzzmaker-social-listening:latest
     build: .
     restart: unless-stopped
     env_file: .env
@@ -48,6 +52,7 @@ services:
       start_period: 60s
       retries: 3
     networks: [backend, edge]
+  # 選用：Cloudflare Tunnel 對外安全通道（搭配 --profile tunnel 或 COMPOSE_PROFILES=tunnel 啟用）
   cloudflared:
     image: cloudflare/cloudflared:latest
     profiles: [tunnel]

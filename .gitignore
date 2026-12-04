@@ -10,6 +10,7 @@ staticfiles/
 backups/
 *.xlsx
 *.dump
+*.tar
 *.tar.gz
 .coverage
 htmlcov/

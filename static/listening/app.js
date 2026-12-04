@@ -69,7 +69,7 @@
   }
   draw();
   new ResizeObserver(draw).observe(host);
-  // Exact values remain available to keyboard and touch users without hovering.
+  // 讓鍵盤與觸控裝置使用者不需滑鼠懸停也能查看每期精確數值。
   const details = document.createElement('details');
   details.className = 'chart-table';
   const summary = document.createElement('summary'); summary.textContent = '查看逐期數值'; details.append(summary);
