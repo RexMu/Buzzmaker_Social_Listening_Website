@@ -33,23 +33,32 @@
     });
   });
 
-  // 快速日期範圍按鈕（近 30 天、近 90 天、今年度）
+  // 快速日期範圍按鈕（今日、近 30 天、近 90 天、今年度）
   document.querySelectorAll('[data-quick-range]').forEach(button => button.addEventListener('click', () => {
     const form = button.closest('form');
     if (!form) return;
     const startInput = form.querySelector('input[name="start"]');
     const endInput = form.querySelector('input[name="end"]');
+    const periodSelect = form.querySelector('select[name="period"]');
     if (!startInput || !endInput) return;
+    const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const mode = button.dataset.quickRange;
+    if (mode === 'today') {
+      const today = fmt(new Date());
+      startInput.value = today;
+      endInput.value = today;
+      if (periodSelect) periodSelect.value = 'day';
+      form.submit();
+      return;
+    }
     const base = endInput.value ? new Date(endInput.value + 'T00:00:00') : new Date();
     const target = new Date(base.getTime());
-    const mode = button.dataset.quickRange;
     if (mode === 'ytd') {
       target.setMonth(0, 1);
     } else {
       const days = parseInt(mode, 10) || 30;
       target.setDate(target.getDate() - (days - 1));
     }
-    const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     startInput.value = fmt(target);
     endInput.value = fmt(base);
     form.submit();

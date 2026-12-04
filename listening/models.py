@@ -41,6 +41,21 @@ class Project(models.Model):
     def __str__(self):
         return self.name
 
+    @property
+    def brand_badge(self):
+        text = (self.primary_brand or '').strip()
+        if not text:
+            return 'BM'
+        if text.isascii():
+            words = [w for w in text.replace('-', ' ').replace('_', ' ').split() if w]
+            if len(words) >= 2:
+                return (words[0][0] + words[1][0]).upper()
+            uppers = [c for c in text if c.isupper()]
+            if len(uppers) >= 2:
+                return ''.join(uppers[:2])
+            return text[:2].upper()
+        return text[:2]
+
     def can_write(self, user):
         return user.is_active and (user.is_manager or (user.role == User.Role.EMPLOYEE and self.active and self.members.filter(pk=user.pk).exists()))
 

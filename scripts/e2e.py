@@ -32,12 +32,12 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as p:
     page = browser.new_page(viewport={'width': 1280, 'height': 900})
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    def sign_in(user):
+    def sign_in(user, expected_url='http://127.0.0.1:2004/'):
         page.goto('http://127.0.0.1:2004/accounts/login/')
         page.locator('#id_username').fill(user.username)
         page.locator('#id_password').fill(password)
         page.get_by_role('button', name='登入', exact=True).click()
-        page.wait_for_url('http://127.0.0.1:2004/')
+        page.wait_for_url(expected_url)
     def sign_out():
         page.locator('.account-menu summary').click()
         page.get_by_role('button', name='登出', exact=True).click()
@@ -57,8 +57,7 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as p:
     page.get_by_text('新版本已發布，客戶現在可以查看更新後的資料。').wait_for()
     assert page.locator('.bm-stat-value').first.inner_text().startswith('1')
     sign_out()
-    sign_in(customer)
-    page.get_by_role('link', name='檢視數據', exact=True).click()
+    sign_in(customer, f'http://127.0.0.1:2004/projects/{project.pk}/')
     assert page.get_by_role('link', name='上傳更新', exact=True).count() == 0
     assert page.locator('#trend-chart svg').count() == 1
     page.screenshot(path=str(output / 'dashboard.png'), full_page=True)

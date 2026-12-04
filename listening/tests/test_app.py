@@ -106,7 +106,8 @@ class AppTests(TestCase):
         for url in [reverse('project_data', args=[self.other.pk]), reverse('history', args=[self.other.pk]), reverse('export_csv', args=[self.other.pk]), reverse('download_original', args=[self.other.pk, version.pk]), reverse('record_detail', args=[self.other.pk, version.records.first().pk])]:
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 404)
-        response = self.client.get(reverse('projects'))
+        response = self.client.get(reverse('projects'), follow=True)
+        self.assertRedirects(response, reverse('project_data', args=[self.project.pk]))
         self.assertNotContains(response, self.other.name)
 
     def test_customer_is_read_only_even_with_forged_post(self):
@@ -353,3 +354,20 @@ class AppTests(TestCase):
         # Demo 專案預設不會自動授權給一般客戶
         self.client.force_login(self.customer)
         self.assertEqual(self.client.get(reverse('project_data', args=[demo.pk])).status_code, 404)
+
+    def test_brand_badge_single_customer_redirect_and_today_filter(self):
+        self.assertEqual(Project(name='A', client='A', primary_brand='NovaHome').brand_badge, 'NH')
+        self.assertEqual(Project(name='B', client='B', primary_brand='LG').brand_badge, 'LG')
+        self.assertEqual(Project(name='C', client='C', primary_brand='Buzz Maker').brand_badge, 'BM')
+        self.assertEqual(Project(name='D', client='D', primary_brand='博創行銷').brand_badge, '博創')
+        # 單一專案客戶直導總覽並含「今日」快篩按鈕
+        self.client.force_login(self.customer)
+        single = self.client.get(reverse('projects'), follow=True)
+        self.assertRedirects(single, reverse('project_data', args=[self.project.pk]))
+        self.assertContains(single, 'data-quick-range="today"')
+        # 多專案客戶維持顯示專案列表頁
+        second = Project.objects.create(name='第二專案', client='測試客戶', primary_brand='NovaHome')
+        second.members.add(self.customer)
+        multi = self.client.get(reverse('projects'))
+        self.assertEqual(multi.status_code, 200)
+        self.assertContains(multi, 'NH')

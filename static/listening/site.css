@@ -196,7 +196,7 @@ button, input, select { font: inherit; }
 }
 #app .bm-project-updated { font-size: 12px; color: #8a837a; }
 #app .bm-project-actions { margin-top: auto; padding-top: 18px; }
-#app .bm-project-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 20px; }
+#app .bm-project-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 
 /* 4 張獨立微陰影 KPI 卡片 */
 #app .bm-stats {
@@ -557,6 +557,9 @@ button, input, select { font: inherit; }
 }
 
 /* 響應式斷點（確保至 320px 皆無水平捲動溢出） */
+@media (max-width: 1024px) {
+  #app .bm-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   #app .bm-sidebar, #app .bm-main, #app .bm-topbar, #app .bm-footer { padding-left: 24px; padding-right: 24px; }
   #app .bm-sidebar { grid-template-columns: 145px minmax(0, 1fr) 44px; }
@@ -576,6 +579,9 @@ button, input, select { font: inherit; }
   #app .bm-dates { flex-wrap: wrap; }
   .bm-dates label { flex-wrap: wrap; }
   .bm-sample-cards { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  #app .bm-project-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 580px) {
   .bm-login-shell { padding: 14px; }
@@ -598,11 +604,12 @@ button, input, select { font: inherit; }
   #app input, #app select, #app textarea { font-size: 16px; }
   #app .bm-table-controls input, #app .bm-table-controls select { font-size: 16px; }
   .chart-table table { min-width: 0 !important; }
-  .bm-quick-ranges { width: 100%; justify-content: space-between; }
-  .bm-chip { flex: 1; text-align: center; padding: 6px 4px; font-size: 11px; }
+  .bm-quick-ranges { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bm-chip { text-align: center; padding: 6px 2px; font-size: 11px; white-space: nowrap; }
 }
 @media (max-width: 360px) {
   #app .bm-stats { grid-template-columns: 1fr; }
+  .bm-quick-ranges { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   #app .bm-login-art.bm-login-dark, #app .bm-login-v2 .bm-login-form { padding: 24px 18px; }
 }
 @media (prefers-reduced-motion: reduce) {

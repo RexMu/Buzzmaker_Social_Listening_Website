@@ -122,7 +122,9 @@ def health(request):
 
 @login_required
 def projects(request):
-    items = Project.objects.visible_to(request.user).select_related('current_version').order_by('-active', 'name')
+    items = list(Project.objects.visible_to(request.user).select_related('current_version').order_by('-active', 'name'))
+    if request.user.role == User.Role.CUSTOMER and not request.user.is_manager and len(items) == 1:
+        return redirect('project_data', project_id=items[0].pk)
     return render(request, 'listening/projects.html', {**nav_context(request), 'projects': items})
 
 @manager_required
