@@ -19,9 +19,9 @@
 
 透過事先建置好的 `buzzmaker-social-listening-amd64.tar`（適用 Synology DS723+ 等 x86_64／AMD64 機型），不需在 NAS 上下載套件或建置映像檔，只要準備三個檔案即可啟動：
 
-- `buzzmaker-social-listening-amd64.tar`（Docker 映像檔，可由 GitHub Actions 的 `synology-docker-image` Artifact 下載，或於具備 Docker 的電腦執行 `docker build --platform linux/amd64 -t buzzmaker-social-listening:latest . && docker save -o buzzmaker-social-listening-amd64.tar buzzmaker-social-listening:latest` 產生）
-- `compose.synology.yaml`（將其改名或於 Container Manager 指定使用）
-- `.env`（由 `.env.example` 複製並填寫參數）
+- `buzzmaker-social-listening-amd64.tar`（Docker 映像檔，可直接由本專案 GitHub 右側 **Releases → latest** 下載；或於具備 Docker 的電腦執行 `.\scripts\build-synology-tar.ps1` / `sh scripts/build-synology-tar.sh` 產生）
+- `compose.synology.yaml`（可於 Releases 一併下載，放入 NAS 專案資料夾）
+- `.env`（由 Releases 中的 `.env.example` 複製改名並填寫參數）
 
 ### 步驟 1：在 Synology 匯入映像檔
 
@@ -99,6 +99,15 @@
    ```
 
 若 Container Manager 圖形介面未提供 profile 選項，可於 `.env` 補上一行 `COMPOSE_PROFILES=tunnel` 後在 Container Manager 重新建置／啟動專案，或從 SSH 終端機執行上述指令。
+
+### 選用：同時支援區網直連 HTTPS（外網斷線備援）
+
+啟用 Cloudflare Tunnel 時，`PUBLIC_URL` 為 `https://...`，系統會強制 HTTPS 與安全 Cookie。若希望外網斷線時仍可從區網直接連線，建議在 Synology DSM **控制台 → 登入入口 → 進階 → 反向代理伺服器** 新增一條規則（來源 `HTTPS`、連接埠 `2443` → 目的地 `HTTP`、`localhost`、`2004`），並於 `.env` 補充：
+
+```dotenv
+ALLOWED_HOSTS=你的NAS區網IP
+CSRF_TRUSTED_ORIGINS=https://你的NAS區網IP:2443
+```
 
 系統會依 `PUBLIC_URL` 設定 HTTPS cookie、CSRF origin、主機檢查及 HTTPS 轉址。公開 hostname、`PUBLIC_URL` 必須一致。Cloudflare 不取代網站帳號與專案權限。登入與資料頁送出 `private, no-store`，請勿另設 Cache Everything 規則快取它們。資料庫沒有對外 port，NAS DSM 管理頁不需要接上這個 Tunnel。
 

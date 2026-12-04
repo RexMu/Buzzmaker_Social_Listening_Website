@@ -1,0 +1,63 @@
+# 自動建置 Synology NAS（linux/amd64）專用 Docker 映像檔並發佈至 GitHub Releases
+name: 發佈 Synology Docker 映像檔
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-synology-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-tar:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 簽出程式碼
+        uses: actions/checkout@v4
+
+      - name: 決定發佈標籤名稱
+        id: meta
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 建置並匯出 Synology Docker 映像檔（linux/amd64）
+        run: |
+          docker build --platform linux/amd64 -t buzzmaker-social-listening:latest .
+          docker save -o buzzmaker-social-listening-amd64.tar buzzmaker-social-listening:latest
+          ls -lh buzzmaker-social-listening-amd64.tar
+
+      - name: 上傳檔案至 GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          NOTES="自動建置自提交 ${GITHUB_SHA}。包含 Synology NAS（linux/amd64）專用的 Docker 映像檔、compose.synology.yaml 與 .env.example。"
+          if [ "$TAG" = "latest" ]; then
+            git tag -f latest
+            git push -f origin latest
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              buzzmaker-social-listening-amd64.tar \
+              compose.synology.yaml \
+              .env.example \
+              --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              buzzmaker-social-listening-amd64.tar \
+              compose.synology.yaml \
+              .env.example \
+              --title "BuzzMaker Social Listening (${TAG})" \
+              --notes "$NOTES"
+          fi
