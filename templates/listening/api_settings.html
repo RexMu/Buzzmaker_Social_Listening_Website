@@ -1,0 +1,47 @@
+{% extends 'base.html' %}{% block content %}
+<div class="bm-heading">
+  <div>
+    <p class="bm-eyebrow">AI API CONFIGURATION</p>
+    <h1>AI API 設定。</h1>
+    <p class="bm-subtitle">僅管理員可存取。API Key 會以加密格式存於資料庫，畫面僅顯示遮罩且不會寫入操作紀錄。</p>
+  </div>
+  {% if cfg.api_key_encrypted %}
+  <div class="bm-heading-right">
+    <form action="{% url 'api_settings_test' %}" method="post">{% csrf_token %}<button type="submit" class="bm-button bm-dark">測試 API 連線</button></form>
+  </div>
+  {% endif %}
+</div>
+<div class="bm-api-layout">
+  <section class="bm-panel">
+    <h2>模型與金鑰設定</h2>
+    <p class="bm-panel-sub">目前金鑰狀態：{% if cfg.api_key_hint %}<b>已設定（{{ cfg.api_key_hint }}）</b>{% else %}尚未設定{% endif %}</p>
+    <form method="post" class="editor-form bm-api-form">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      {% for field in form %}
+      <div class="form-row {% if field.field.widget.input_type == 'checkbox' %}checkbox-row{% endif %}">
+        {{ field.label_tag }}{{ field }}{% if field.help_text %}<p class="helptext">{{ field.help_text }}</p>{% endif %}{{ field.errors }}
+      </div>
+      {% endfor %}
+      <div class="bm-actions">
+        <button type="submit" class="bm-button bm-primary">儲存 API 設定</button>
+      </div>
+    </form>
+  </section>
+  <aside class="bm-panel bm-pricing-panel">
+    <h2>各供應商模型定價參考</h2>
+    <p class="bm-panel-sub">點擊下方連結查詢最新輸入／輸出 Token 單價（每百萬 tokens，USD），填入左側即可於每次 AI 分析自動估算費用。</p>
+    <div class="bm-pricing-list">
+      {% for item in pricing_links %}
+      <div class="bm-pricing-item">
+        <div class="bm-pricing-head">
+          <b>{{ item.label }}</b>
+          <a href="{{ item.pricing_url }}" target="_blank" rel="noopener noreferrer" class="bm-text-button">查看官方價格頁 ↗</a>
+        </div>
+        <p class="bm-date">常用模型：{{ item.models }}</p>
+      </div>
+      {% endfor %}
+    </div>
+  </aside>
+</div>
+{% endblock %}

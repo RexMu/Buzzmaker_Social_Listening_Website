@@ -5,7 +5,7 @@ import io
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from functools import wraps
 from urllib.parse import urlencode, urlparse
@@ -26,11 +26,31 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from openpyxl import Workbook
+from .ai_service import (
+    AIError,
+    PROVIDER_PRICING,
+    encrypt_secret,
+    mask_secret,
+    publish_project_ai_analysis,
+    run_project_ai_analysis,
+    test_ai_connection,
+    unpublish_project_ai_analysis,
+)
 from .demo import create_demo_project
 from .excel import ExcelError, HEADERS
-from .forms import AccountForm, FilterForm, ProjectForm, ReviewForm, UploadForm
-from .models import AuditEvent, ImportVersion, LoginAttempt, Project, User
-from .services import publish_import, require_writer, restore_version, stage_import
+from .forms import (
+    AISettingsForm,
+    AccountForm,
+    CustomerAccountForm,
+    FilterForm,
+    ProjectAIAnalyzeForm,
+    ProjectAIPublishForm,
+    ProjectForm,
+    ReviewForm,
+    UploadForm,
+)
+from .models import AISettings, AuditEvent, ImportVersion, LoginAttempt, Project, ProjectAIAnalysis, User
+from .services import publish_import, require_writer, restore_version, send_project_update_notifications, stage_import
 
 logger = logging.getLogger(__name__)
 INVALID_SHEET_CHARS = re.compile(r'[\\/*?:\[\]]')
@@ -131,6 +151,10 @@ def projects(request):
         return redirect('project_data', project_id=items[0].pk)
     return render(request, 'listening/projects.html', {**nav_context(request), 'projects': items})
 
+def _existing_companies():
+    return sorted({c.strip() for c in User.objects.filter(role=User.Role.CUSTOMER).exclude(company='').values_list('company', flat=True) if c.strip()})
+
+
 @manager_required
 def project_edit(request, project_id=None):
     project = get_object_or_404(Project, pk=project_id) if project_id else None
@@ -142,21 +166,46 @@ def project_edit(request, project_id=None):
             AuditEvent.objects.create(actor=request.user, project=project, action='project_saved', details={'name': project.name, 'active': project.active, 'member_ids': sorted(project.members.values_list('pk', flat=True))})
         messages.success(request, '專案與授權已儲存。')
         return redirect('projects')
-    return render(request, 'listening/edit.html', {**nav_context(request), 'form': form, 'title': '編輯專案' if project else '新增專案', 'eyebrow': 'PROJECT MANAGEMENT'})
+    member_qs = list(form.fields['members'].queryset)
+    if request.method == 'POST':
+        selected_ids = {int(v) for v in request.POST.getlist('members') if v.isdigit()}
+    elif project:
+        selected_ids = set(project.members.values_list('pk', flat=True))
+    else:
+        selected_ids = set()
+    employee_members = [u for u in member_qs if u.role == User.Role.EMPLOYEE]
+    grouped_customers = defaultdict(list)
+    for u in member_qs:
+        if u.role == User.Role.CUSTOMER:
+            grouped_customers[u.company.strip() or '未分類公司'].append(u)
+    customer_groups = sorted(grouped_customers.items(), key=lambda x: (x[0] == '未分類公司', x[0]))
+    return render(request, 'listening/project_edit.html', {
+        **nav_context(request),
+        'form': form,
+        'title': '編輯專案' if project else '新增專案',
+        'eyebrow': 'PROJECT MANAGEMENT',
+        'employee_members': employee_members,
+        'customer_groups': customer_groups,
+        'selected_ids': selected_ids,
+    })
 
 
 @manager_required
 @require_POST
 def project_create_demo(request):
     project, _ = create_demo_project(request.user)
-    messages.success(request, f'已建立示範專案「{project.name}」並自動發布近 4 個月模擬數據。')
+    messages.success(request, f'已建立示範專案「{project.name}」並自動發布近 4 個月模擬數據與示範 AI 摘要。')
     return redirect('project_data', project_id=project.pk)
+
 
 @manager_required
 def accounts(request):
-    users = User.objects.prefetch_related('projects').order_by('username')
+    # 內部帳號管理（管理員與員工）；客戶帳號獨立於 /manage/customers/
+    users = User.objects.filter(Q(role__in=[User.Role.ADMIN, User.Role.EMPLOYEE]) | Q(is_superuser=True)).prefetch_related('projects').order_by('username')
+    customer_count = User.objects.filter(role=User.Role.CUSTOMER, is_superuser=False).count()
     page = Paginator(users, 25).get_page(request.GET.get('page'))
-    return render(request, 'listening/accounts.html', {'page_group': 'accounts', 'page': page})
+    return render(request, 'listening/accounts.html', {'page_group': 'accounts', 'page': page, 'customer_count': customer_count})
+
 
 @manager_required
 def account_edit(request, user_id=None):
@@ -169,12 +218,78 @@ def account_edit(request, user_id=None):
                 account.set_password(form.cleaned_data['password'])
             account.save()
             account.projects.set(form.cleaned_data['projects'])
-            AuditEvent.objects.create(actor=request.user, action='account_saved', details={'user_id': account.pk, 'role': account.role, 'active': account.is_active, 'project_ids': sorted(account.projects.values_list('pk', flat=True)), 'password_changed': bool(form.cleaned_data['password'])})
+            AuditEvent.objects.create(actor=request.user, action='account_saved', details={'user_id': account.pk, 'username': account.username, 'company': account.company, 'role': account.role, 'active': account.is_active, 'project_ids': sorted(account.projects.values_list('pk', flat=True)), 'password_changed': bool(form.cleaned_data['password'])})
         if account.pk == request.user.pk and form.cleaned_data['password']:
             update_session_auth_hash(request, account)
         messages.success(request, '帳號與專案授權已儲存。')
-        return redirect('accounts')
-    return render(request, 'listening/edit.html', {'page_group': 'accounts', 'form': form, 'title': '編輯帳號與授權' if account else '新增帳號', 'eyebrow': 'ACCESS MANAGEMENT'})
+        return redirect('customers' if account.role == User.Role.CUSTOMER and not account.is_superuser else 'accounts')
+    return render(request, 'listening/edit.html', {'page_group': 'accounts', 'form': form, 'title': '編輯帳號與授權' if account else '新增內部帳號', 'eyebrow': 'ACCESS MANAGEMENT', 'company_options': _existing_companies()})
+
+
+@manager_required
+def customers(request):
+    """客戶帳號獨立管理頁：第一層選擇公司，第二層檢視與管理該公司下的客戶帳號。"""
+    customer_users = list(
+        User.objects.filter(role=User.Role.CUSTOMER, is_superuser=False)
+        .prefetch_related('projects')
+        .order_by('company', 'username')
+    )
+    grouped = defaultdict(list)
+    for u in customer_users:
+        label = u.company.strip() or '未分類公司'
+        grouped[label].append(u)
+    companies = []
+    for name in sorted(grouped.keys(), key=lambda x: (x == '未分類公司', x)):
+        members = grouped[name]
+        companies.append({
+            'name': name,
+            'count': len(members),
+            'active_count': sum(1 for m in members if m.is_active),
+            'members': members,
+        })
+    selected_company = request.GET.get('company', '').strip()
+    valid_names = {c['name'] for c in companies}
+    if selected_company not in valid_names:
+        selected_company = companies[0]['name'] if companies else ''
+    selected_members = grouped.get(selected_company, [])
+    internal_count = User.objects.filter(Q(role__in=[User.Role.ADMIN, User.Role.EMPLOYEE]) | Q(is_superuser=True)).count()
+    return render(request, 'listening/customers.html', {
+        'page_group': 'customers',
+        'companies': companies,
+        'selected_company': selected_company,
+        'selected_members': selected_members,
+        'total_customers': len(customer_users),
+        'internal_count': internal_count,
+    })
+
+
+@manager_required
+def customer_edit(request, user_id=None):
+    """專屬新增／編輯客戶帳號頁，鎖定為客戶角色並可快速選擇既有公司。"""
+    account = get_object_or_404(User, pk=user_id, role=User.Role.CUSTOMER, is_superuser=False) if user_id else None
+    initial_company = request.GET.get('company', '').strip()
+    if initial_company == '未分類公司':
+        initial_company = ''
+    form = CustomerAccountForm(request.POST or None, instance=account, initial_company=initial_company)
+    if request.method == 'POST' and form.is_valid():
+        with transaction.atomic():
+            account = form.save(commit=False)
+            account.role = User.Role.CUSTOMER
+            if form.cleaned_data['password']:
+                account.set_password(form.cleaned_data['password'])
+            account.save()
+            account.projects.set(form.cleaned_data['projects'])
+            AuditEvent.objects.create(actor=request.user, action='account_saved', details={'user_id': account.pk, 'username': account.username, 'company': account.company, 'role': account.role, 'active': account.is_active, 'project_ids': sorted(account.projects.values_list('pk', flat=True)), 'password_changed': bool(form.cleaned_data['password'])})
+        messages.success(request, '客戶帳號與授權已儲存。')
+        company_param = account.company.strip() or '未分類公司'
+        return redirect(f"{reverse('customers')}?{urlencode({'company': company_param})}")
+    return render(request, 'listening/edit.html', {
+        'page_group': 'customers',
+        'form': form,
+        'title': '編輯客戶帳號' if account else '新增客戶帳號',
+        'eyebrow': 'CLIENT ACCOUNTS',
+        'company_options': _existing_companies(),
+    })
 
 def selected_version(request, project):
     if request.GET.get('version'):
@@ -284,6 +399,14 @@ def project_data(request, project_id, section='overview'):
     replies_total = sum(r['replies'] for r in voice)
     pos_count = rating_counts['正評']
     neg_count = rating_counts['負評']
+    # PN 比計算至小數第一位（整數自動省略 .0）
+    if neg_count > 0:
+        pn_raw = round(pos_count / neg_count, 1)
+        pn_ratio = str(int(pn_raw)) if pn_raw == int(pn_raw) else f'{pn_raw:.1f}'
+    elif pos_count > 0:
+        pn_ratio = '∞'
+    else:
+        pn_ratio = '—'
     stats = {
         'voice': voice_total,
         'replies': replies_total,
@@ -292,8 +415,17 @@ def project_data(request, project_id, section='overview'):
         'negative': neg_count,
         'pos_rate': round(pos_count * 100 / voice_total) if voice_total else 0,
         'neg_rate': round(neg_count * 100 / voice_total) if voice_total else 0,
+        'pn_ratio': pn_ratio,
         'execution': len(execution),
     }
+    neg_query = query.copy()
+    neg_query['rating'] = '負評'
+    exec_query = query.copy()
+    exec_query.pop('rating', None)
+    negative_articles_url = f"{reverse('project_section', args=[project.pk, 'articles'])}?{neg_query.urlencode()}"
+    exec_qs = exec_query.urlencode()
+    execution_list_url = reverse('project_section', args=[project.pk, 'execution']) + (f'?{exec_qs}' if exec_qs else '')
+    ai_analysis = ProjectAIAnalysis.objects.filter(project=project, published=True).first() if section == 'overview' else None
     platform_total = sum(platform_counts.values()) or 1
     platforms_ranked = [(label, count, round(count * 100 / platform_total)) for label, count in platform_counts.most_common()]
     rating_total = sum(rating_counts.values()) or 1
@@ -310,6 +442,9 @@ def project_data(request, project_id, section='overview'):
         'query': query.urlencode(),
         'chart': chart,
         'stats': stats,
+        'negative_articles_url': negative_articles_url,
+        'execution_list_url': execution_list_url,
+        'ai_analysis': ai_analysis,
         'platforms': platform_counts.most_common(),
         'platforms_ranked': platforms_ranked,
         'ratings': rating_counts.most_common(),
@@ -352,8 +487,29 @@ def import_review(request, project_id, version_id):
     form = ReviewForm(version, request.POST or None)
     if request.method == 'POST' and form.is_valid():
         try:
-            publish_import(version, request.user, form.mappings(), form.cleaned_data['confirm_removed'])
-            messages.success(request, '新版本已發布，客戶現在可以查看更新後的資料。')
+            has_removed = bool(version.summary.get('removed'))
+            keep_existing = bool(form.cleaned_data.get('keep_existing')) if has_removed else False
+            published = publish_import(
+                version,
+                request.user,
+                form.mappings(),
+                confirm_removed=has_removed and not keep_existing,
+                keep_existing=keep_existing,
+            )
+            msg = '新版本已發布，客戶現在可以查看更新後的資料。'
+            if keep_existing and published.summary.get('preserved'):
+                msg += f"（已自動保留 {published.summary['preserved']} 筆舊紀錄並合併本次上傳資料）"
+            messages.success(request, msg)
+            if form.cleaned_data.get('notify_customers'):
+                notify_result = send_project_update_notifications(project, published, request.user)
+                if notify_result['status'] == 'sent':
+                    messages.success(request, f"已寄出更新通知信給 {notify_result['sent']} 位專案客戶。")
+                elif notify_result['status'] == 'unconfigured':
+                    messages.warning(request, '尚未設定 SMTP 寄信服務，本次未實際寄出客戶通知信。')
+                elif notify_result['status'] == 'failed':
+                    messages.warning(request, '數據已成功發布，但客戶通知信寄送失敗，請檢視系統紀錄與 SMTP 設定。')
+                elif notify_result['status'] == 'no_recipients':
+                    messages.info(request, '此專案目前尚無啟用中且具 Email 的客戶帳號，未寄出通知信。')
             return redirect('project_data', project_id=project.pk)
         except ValidationError as exc:
             form.add_error(None, exc)
@@ -489,7 +645,222 @@ def export_csv(request, project_id):
     response['Content-Disposition'] = f'attachment; filename="social-listening-project-{project.pk}.csv"'
     return response
 
+AUDIT_ACTION_LABELS = {
+    'account_saved': '儲存帳號與授權',
+    'project_saved': '儲存專案與授權',
+    'demo_project_created': '建立 Demo 示範專案',
+    'import_staged': '上傳待確認 Excel',
+    'import_published': '發布數據版本',
+    'version_restored': '還原歷史版本',
+    'update_email_sent': '寄送客戶更新通知信',
+    'update_email_skipped': '略過客戶更新通知信',
+    'update_email_failed': '客戶更新通知信寄送失敗',
+    'ai_settings_saved': '更新全站 AI API 設定',
+    'ai_analysis_generated': '產生專案 AI 分析草稿',
+    'ai_analysis_published': '發布 AI 分析至前台',
+    'ai_analysis_unpublished': '從前台隱藏 AI 分析',
+    'ai_analysis_failed': 'AI 分析執行失敗',
+}
+
+ROLE_LABELS = dict(User.Role.choices)
+PERIOD_LABELS = dict(ProjectAIAnalysis.Period.choices)
+PROVIDER_LABELS = dict(AISettings.Provider.choices)
+
+
+def format_audit_event(event, user_map, project_map):
+    """將操作紀錄轉為易讀的繁體中文動作名稱與明細摘要（不更動資料庫原始 JSON）。"""
+    d = event.details or {}
+    action = event.action
+    label = AUDIT_ACTION_LABELS.get(action, action)
+    parts = []
+    if action == 'account_saved':
+        uid = d.get('user_id')
+        u = user_map.get(uid)
+        who = u.display_name if u else (d.get('username') or f'帳號 #{uid}')
+        company = (u.company if u else d.get('company')) or ''
+        if company:
+            parts.append(f'公司：{company}')
+        parts.append(f'對象：{who}')
+        if 'role' in d:
+            parts.append(f'角色：{ROLE_LABELS.get(d["role"], d["role"])}')
+        if 'active' in d:
+            parts.append('狀態：啟用' if d['active'] else '狀態：停用')
+        if 'project_ids' in d:
+            pnames = [project_map[pid] for pid in d['project_ids'] if pid in project_map]
+            parts.append('授權專案：' + ('、'.join(pnames) if pnames else '無'))
+        if 'password_changed' in d:
+            parts.append('已變更密碼' if d['password_changed'] else '未變更密碼')
+    elif action == 'project_saved':
+        if d.get('name'):
+            parts.append(f'專案：{d["name"]}')
+        if 'active' in d:
+            parts.append('狀態：啟用' if d['active'] else '狀態：停用')
+        if 'member_ids' in d:
+            parts.append(f'授權成員：{len(d["member_ids"])} 位')
+    elif action == 'demo_project_created':
+        if d.get('name'):
+            parts.append(f'專案：{d["name"]}')
+        if d.get('version'):
+            parts.append(f'版本：{str(d["version"])[:8]}')
+    elif action == 'import_staged':
+        if d.get('version'):
+            parts.append(f'版本：{str(d["version"])[:8]}')
+        counts = d.get('counts') or {}
+        parts.append(f'品牌聲量 {counts.get("voice", 0)} 筆／競品 {counts.get("competitor", 0)} 筆／平衡置入 {counts.get("execution", 0)} 筆')
+    elif action == 'import_published':
+        if d.get('version'):
+            parts.append(f'版本：{str(d["version"])[:8]}')
+        summary_bits = [f'新增 {d.get("added", 0)}', f'修改 {d.get("changed", 0)}', f'移除 {d.get("removed", 0)}', f'未變動 {d.get("unchanged", 0)}']
+        if d.get('preserved'):
+            summary_bits.append(f'保留舊資料 {d["preserved"]}')
+        parts.append('／'.join(summary_bits) + ' 筆')
+    elif action == 'version_restored':
+        prev = str(d.get('previous') or '')[:8] or '無'
+        curr = str(d.get('version') or '')[:8]
+        parts.append(f'由版本 {prev} 切換至 {curr}')
+    elif action == 'update_email_sent':
+        parts.append(f'成功寄送給 {d.get("sent", 0)}／{d.get("total", 0)} 位專案客戶')
+    elif action == 'update_email_skipped':
+        parts.append(f'尚未設定 SMTP（原定通知 {d.get("total", 0)} 位客戶）')
+    elif action == 'update_email_failed':
+        parts.append(f'寄送失敗（原定通知 {d.get("total", 0)} 位客戶）')
+    elif action == 'ai_settings_saved':
+        parts.append('狀態：啟用' if d.get('enabled') else '狀態：停用')
+        if d.get('provider'):
+            parts.append(f'供應商：{PROVIDER_LABELS.get(d["provider"], d["provider"])}')
+        if d.get('model'):
+            parts.append(f'模型：{d["model"]}')
+        if d.get('key_updated'):
+            parts.append('已更新 API 金鑰')
+    elif action == 'ai_analysis_generated':
+        parts.append(f'範圍：{PERIOD_LABELS.get(d.get("period", ""), d.get("period", ""))}')
+        if d.get('model'):
+            parts.append(f'模型：{d["model"]}')
+        if d.get('prompt_tokens') or d.get('output_tokens'):
+            parts.append(f'Token：輸入 {d.get("prompt_tokens", 0)}／輸出 {d.get("output_tokens", 0)}')
+        if d.get('estimated_cost'):
+            parts.append(f'預估費用：USD ${d["estimated_cost"]}')
+    elif action == 'ai_analysis_published':
+        parts.append(f'已公開至專案總覽（範圍：{PERIOD_LABELS.get(d.get("period", ""), d.get("period", ""))}）')
+    elif action == 'ai_analysis_unpublished':
+        parts.append('已暫時從專案前台隱藏')
+    elif action == 'ai_analysis_failed':
+        parts.append(f'範圍：{PERIOD_LABELS.get(d.get("period", ""), d.get("period", ""))}')
+        if d.get('error'):
+            parts.append(f'原因：{d["error"]}')
+    else:
+        parts.append(json.dumps(d, ensure_ascii=False))
+    return {'event': event, 'action_label': label, 'summary': ' · '.join(parts)}
+
+
 @manager_required
 def audit(request):
     events = AuditEvent.objects.select_related('actor', 'project')
-    return render(request, 'listening/audit.html', {'page_group': 'audit', 'page': Paginator(events, 30).get_page(request.GET.get('page'))})
+    page = Paginator(events, 30).get_page(request.GET.get('page'))
+    user_ids, project_ids = set(), set()
+    for ev in page.object_list:
+        d = ev.details or {}
+        if d.get('user_id'):
+            user_ids.add(d['user_id'])
+        for pid in d.get('project_ids') or []:
+            project_ids.add(pid)
+    user_map = {u.pk: u for u in User.objects.filter(pk__in=user_ids)} if user_ids else {}
+    project_map = dict(Project.objects.filter(pk__in=project_ids).values_list('pk', 'name')) if project_ids else {}
+    entries = [format_audit_event(ev, user_map, project_map) for ev in page.object_list]
+    return render(request, 'listening/audit.html', {'page_group': 'audit', 'page': page, 'entries': entries})
+
+
+@manager_required
+def api_settings(request):
+    """管理員全站 AI API 設定頁（支援各供應商金鑰加密儲存、模型單價與官方價格頁連結）。"""
+    cfg = AISettings.get_solo()
+    form = AISettingsForm(request.POST or None, instance=cfg)
+    if request.method == 'POST' and form.is_valid():
+        cfg = form.save(commit=False)
+        raw_key = form.cleaned_data.get('api_key', '').strip()
+        key_updated = False
+        if raw_key:
+            cfg.api_key_encrypted = encrypt_secret(raw_key)
+            cfg.api_key_hint = mask_secret(raw_key)
+            key_updated = True
+        cfg.updated_by = request.user
+        cfg.save()
+        AuditEvent.objects.create(
+            actor=request.user,
+            action='ai_settings_saved',
+            details={'enabled': cfg.enabled, 'provider': cfg.provider, 'model': cfg.model_name, 'key_updated': key_updated},
+        )
+        messages.success(request, 'AI API 設定已加密儲存。')
+        return redirect('api_settings')
+    pricing_links = [{'key': k, **v} for k, v in PROVIDER_PRICING.items()]
+    return render(request, 'listening/api_settings.html', {
+        'page_group': 'api_settings',
+        'form': form,
+        'cfg': cfg,
+        'pricing_links': pricing_links,
+    })
+
+
+@manager_required
+@require_POST
+def api_settings_test(request):
+    """測試目前儲存的 AI API 連線與模型回應。"""
+    cfg = AISettings.get_solo()
+    try:
+        res = test_ai_connection(cfg)
+        messages.success(request, f"AI 連線測試成功！模型回應：「{res['reply']}」（輸入 {res['prompt_tokens']}／輸出 {res['output_tokens']} tokens）")
+    except AIError as exc:
+        messages.error(request, str(exc))
+    return redirect('api_settings')
+
+
+@manager_required
+def project_ai(request, project_id):
+    """專案專屬 AI 分析設定頁：先執行分析產出可編輯草稿，確認無誤再送出發布至前台。"""
+    project = get_project(request, project_id)
+    cfg = AISettings.get_solo()
+    analysis = ProjectAIAnalysis.objects.filter(project=project).first()
+    analyze_form = ProjectAIAnalyzeForm(
+        request.POST if request.POST.get('mode') == 'analyze' else None,
+        initial={'period': analysis.period if analysis else ProjectAIAnalysis.Period.MONTH},
+    )
+    publish_form = ProjectAIPublishForm(
+        request.POST if request.POST.get('mode') == 'publish' else None,
+        initial={
+            'summary': analysis.draft_summary if analysis else '',
+            'alerts': analysis.draft_alerts if analysis else '',
+        },
+    )
+    if request.method == 'POST':
+        mode = request.POST.get('mode')
+        if mode == 'analyze' and analyze_form.is_valid():
+            try:
+                analysis = run_project_ai_analysis(project, analyze_form.cleaned_data['period'], request.user)
+                messages.success(request, 'AI 分析草稿已產生！請先檢視並依需求調整內容，確認無誤後按「確認發布至前台」。')
+                return redirect('project_ai', project_id=project.pk)
+            except ValidationError as exc:
+                messages.error(request, '；'.join(exc.messages))
+        elif mode == 'publish' and publish_form.is_valid():
+            publish_project_ai_analysis(
+                project,
+                publish_form.cleaned_data['summary'],
+                publish_form.cleaned_data['alerts'],
+                analysis.draft_period if analysis else ProjectAIAnalysis.Period.MONTH,
+                analysis.draft_date_from if analysis else None,
+                analysis.draft_date_to if analysis else None,
+                request.user,
+            )
+            messages.success(request, 'AI 分析結果已發布至專案「聲量總覽」前台！')
+            return redirect('project_data', project_id=project.pk)
+        elif mode == 'unpublish':
+            unpublish_project_ai_analysis(project, request.user)
+            messages.success(request, '已將此專案的 AI 分析結果暫時從前台隱藏。')
+            return redirect('project_ai', project_id=project.pk)
+    return render(request, 'listening/project_ai.html', {
+        **nav_context(request, project),
+        'section': 'ai',
+        'cfg': cfg,
+        'analysis': analysis,
+        'analyze_form': analyze_form,
+        'publish_form': publish_form,
+    })

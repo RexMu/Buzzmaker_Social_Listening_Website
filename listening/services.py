@@ -1,11 +1,18 @@
 import hashlib
+import logging
+from collections import Counter
+from difflib import SequenceMatcher
 from pathlib import Path
 from django.conf import settings
+from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 from .excel import parse_workbook, fingerprint
-from .models import AuditEvent, ImportVersion, Project, RecordRevision, SentimentAlias
+from .models import AuditEvent, ImportVersion, Project, RecordRevision, SentimentAlias, User
+
+logger = logging.getLogger(__name__)
+FUZZY_MATCH_THRESHOLD = 0.70
 
 def require_writer(project, actor):
     if not project.can_write(actor):
@@ -41,8 +48,115 @@ def stage_import(project, actor, uploaded):
             version.original_file.delete(save=False)
         raise
 
+def _similarity_text(kind, payload):
+    """組合用於判斷小幅修改或全新資料的比對文本。"""
+    if kind == 'execution':
+        return f"{payload.get('title', '')}\n{payload.get('body', '')}".strip()
+    return f"{payload.get('title', '')}\n{payload.get('body', '')[:200]}".strip()
+
+
+def _match_fuzzy_updates(added_new, missing_old):
+    """針對同日同平台（平衡置入再加同帳號）且相似度達門檻的紀錄，視為小幅修改更新（以新版覆蓋舊版）。"""
+    unmatched_new = list(added_new)
+    preserved_old = []
+    fuzzy_matched_count = 0
+    for old_obj in missing_old:
+        old_payload = old_obj.payload
+        old_date = old_obj.date.isoformat()
+        old_text = _similarity_text(old_obj.kind, old_payload)
+        best_idx, best_ratio = None, 0.0
+        for idx, rec in enumerate(unmatched_new):
+            if rec['kind'] != old_obj.kind:
+                continue
+            new_payload = rec['payload']
+            if new_payload.get('date') != old_date or new_payload.get('platform') != old_obj.platform:
+                continue
+            if old_obj.kind == 'execution' and new_payload.get('account', '') != old_payload.get('account', ''):
+                continue
+            new_text = _similarity_text(rec['kind'], new_payload)
+            if not old_text or not new_text:
+                continue
+            ratio = SequenceMatcher(None, old_text, new_text).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_idx = idx
+        if best_idx is not None and best_ratio >= FUZZY_MATCH_THRESHOLD:
+            unmatched_new.pop(best_idx)
+            fuzzy_matched_count += 1
+        else:
+            preserved_old.append(old_obj)
+    return preserved_old, fuzzy_matched_count
+
+
+def send_project_update_notifications(project, version, actor):
+    """發布後逐封獨立寄送更新通知給該專案有權限且啟用中的客戶帳號，不影響發布流程。"""
+    recipients = list(
+        project.members.filter(is_active=True, role=User.Role.CUSTOMER)
+        .exclude(email='')
+        .order_by('pk')
+    )
+    if not recipients:
+        return {'status': 'no_recipients', 'sent': 0, 'total': 0}
+    if not settings.EMAIL_HOST:
+        AuditEvent.objects.create(
+            project=project,
+            actor=actor,
+            action='update_email_skipped',
+            details={'reason': 'smtp_unconfigured', 'total': len(recipients), 'version': str(version.pk)},
+        )
+        return {'status': 'unconfigured', 'sent': 0, 'total': len(recipients)}
+
+    date_from = version.review.get('date_from') or '—'
+    date_to = version.review.get('date_to') or '—'
+    counts = version.review.get('counts') or {}
+    project_url = f'{settings.PUBLIC_URL}/projects/{project.pk}/'
+    published_str = timezone.localtime(version.published_at).strftime('%Y/%m/%d %H:%M') if version.published_at else ''
+    subject = f'【BuzzMaker 輿情更新】{project.name} 數據已更新（截至 {date_to}）'
+
+    messages_to_send = []
+    for user in recipients:
+        body = (
+            f'{user.display_name} 您好：\n\n'
+            f'專案「{project.name}」的最新輿情數據已更新並發布，歡迎登入平台檢視完整分析。\n\n'
+            f'・更新時間：{published_str}\n'
+            f'・資料涵蓋期間：{date_from} 至 {date_to}\n'
+            f'・品牌聲量：{counts.get("voice", 0)} 篇｜競品聲量：{counts.get("competitor", 0)} 篇｜平衡置入：{counts.get("execution", 0)} 筆\n\n'
+            f'前往檢視數據：{project_url}\n\n'
+            f'— BuzzMaker 博創行銷 Social Listening 平台'
+        )
+        messages_to_send.append(
+            mail.EmailMessage(
+                subject=subject,
+                body=body,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                to=[user.email],
+            )
+        )
+
+    sent = 0
+    try:
+        with mail.get_connection(fail_silently=False) as connection:
+            sent = connection.send_messages(messages_to_send) or 0
+        AuditEvent.objects.create(
+            project=project,
+            actor=actor,
+            action='update_email_sent',
+            details={'sent': sent, 'total': len(recipients), 'version': str(version.pk)},
+        )
+        return {'status': 'sent', 'sent': sent, 'total': len(recipients)}
+    except (OSError, ValueError) as exc:
+        logger.exception('Project update notification email failed for project %s.', project.pk)
+        AuditEvent.objects.create(
+            project=project,
+            actor=actor,
+            action='update_email_failed',
+            details={'total': len(recipients), 'version': str(version.pk), 'error': str(exc)[:200]},
+        )
+        return {'status': 'failed', 'sent': sent, 'total': len(recipients)}
+
+
 @transaction.atomic
-def publish_import(version, actor, mappings, confirm_removed=False):
+def publish_import(version, actor, mappings, confirm_removed=False, keep_existing=False):
     project = Project.objects.select_for_update().get(pk=version.project_id)
     require_writer(project, actor)
     version = ImportVersion.objects.select_for_update().get(pk=version.pk, project=project)
@@ -62,8 +176,26 @@ def publish_import(version, actor, mappings, confirm_removed=False):
         if record['kind'] == 'voice' and payload['original_rating'] in mappings:
             payload['rating'] = mappings[payload['original_rating']]
     summary = changes(records, project.current_version)
-    if summary['removed'] and not confirm_removed:
+    if summary['removed'] and not keep_existing and not confirm_removed:
         raise ValidationError('新版缺少舊紀錄，請先確認移除範圍。')
+
+    preserved_old = []
+    fuzzy_updated = 0
+    if keep_existing and project.current_version and summary['removed']:
+        after_keys = {(r['kind'], r['key']) for r in records}
+        base_records = list(project.current_version.records.all())
+        base_keys = {(obj.kind, obj.record_key) for obj in base_records}
+        added_new = [r for r in records if (r['kind'], r['key']) not in base_keys]
+        missing_old = [obj for obj in base_records if (obj.kind, obj.record_key) not in after_keys]
+        preserved_old, fuzzy_updated = _match_fuzzy_updates(added_new, missing_old)
+        summary = {
+            'added': max(0, summary['added'] - fuzzy_updated),
+            'changed': summary['changed'] + fuzzy_updated,
+            'removed': 0,
+            'unchanged': summary['unchanged'],
+            'preserved': len(preserved_old),
+        }
+
     revisions = []
     if records:
         desired = [(record['kind'], record['key'], fingerprint(record['payload']), record['payload']) for record in records]
@@ -94,12 +226,27 @@ def publish_import(version, actor, mappings, confirm_removed=False):
                 for obj in RecordRevision.objects.filter(project=project, record_key__in=new_keys[i:i + 1000]):
                     existing[(obj.kind, obj.record_key, obj.digest)] = obj
         revisions = [existing[(kind, key, digest)] for kind, key, digest, _ in desired]
+
+    if preserved_old:
+        seen_ids = {obj.pk for obj in revisions}
+        for old_obj in preserved_old:
+            if old_obj.pk not in seen_ids:
+                revisions.append(old_obj)
+                seen_ids.add(old_obj.pk)
+        # 保留舊資料合併後，同步重算該版本的總筆數與涵蓋日期
+        merged_review = dict(version.review or {})
+        merged_review['counts'] = dict(Counter(obj.kind for obj in revisions))
+        merged_dates = [obj.date.isoformat() for obj in revisions]
+        merged_review['date_from'] = min(merged_dates, default='')
+        merged_review['date_to'] = max(merged_dates, default='')
+        version.review = merged_review
+
     version.records.set(revisions)
     version.status = ImportVersion.Status.PUBLISHED
     version.published_at = timezone.now()
     version.staged_data = []
     version.summary = summary
-    version.save(update_fields=['status', 'published_at', 'staged_data', 'summary'])
+    version.save(update_fields=['status', 'published_at', 'staged_data', 'summary', 'review'])
     for source, target in mappings.items():
         if source in {r['source'] for r in version.review.get('ratings', [])}:
             SentimentAlias.objects.update_or_create(project=project, source=source, defaults={'target': target})

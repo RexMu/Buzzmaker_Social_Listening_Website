@@ -1,0 +1,44 @@
+{% extends 'base.html' %}{% block content %}
+<div class="bm-heading"><div><p class="bm-eyebrow">CLIENT ACCOUNTS</p><h1>客戶帳號管理。</h1><p class="bm-subtitle">第一層先選擇公司／品牌，第二層管理該公司底下的客戶窗口帳號與專案授權。</p></div><div class="bm-heading-right"><a class="bm-button bm-primary" href="{% url 'customer_create' %}{% if selected_company %}?company={{ selected_company|urlencode }}{% endif %}">＋ 新增客戶帳號</a></div></div>
+<div class="bm-subtabs"><a class="bm-subtab" href="{% url 'accounts' %}">內部帳號（管理員／員工 · {{ internal_count }}）</a><a class="bm-subtab active" href="{% url 'customers' %}">客戶帳號（依公司分類 · {{ total_customers }}）</a></div>
+{% if companies %}
+<div class="bm-two-tier">
+  <aside class="bm-panel bm-tier-left" aria-label="公司清單">
+    <div class="bm-tier-head"><h2>第一層：公司／品牌</h2><span>{{ companies|length }} 家</span></div>
+    <nav class="bm-company-list">
+      {% for comp in companies %}
+      <a class="bm-company-item {% if comp.name == selected_company %}active{% endif %}" href="?company={{ comp.name|urlencode }}">
+        <span class="bm-company-name">{{ comp.name }}</span>
+        <span class="bm-company-count">{{ comp.count }} 位</span>
+      </a>
+      {% endfor %}
+    </nav>
+  </aside>
+  <section class="bm-panel bm-tier-right">
+    <div class="bm-section-header">
+      <div>
+        <h2>第二層：{{ selected_company }}（{{ selected_members|length }} 位帳號）</h2>
+      </div>
+      <a class="bm-button" href="{% url 'customer_create' %}?company={{ selected_company|urlencode }}">在此公司新增帳號</a>
+    </div>
+    <div class="bm-table-wrap">
+      <table>
+        <thead><tr><th>客戶窗口／帳號</th><th>已授權專案</th><th>狀態</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for account in selected_members %}
+          <tr>
+            <td><b>{{ account.display_name }}</b><div class="bm-date">{{ account.username }} · {{ account.email }}</div></td>
+            <td>{% for item in account.projects.all %}{{ item.name }}{% if not forloop.last %}、{% endif %}{% empty %}尚未授權{% endfor %}</td>
+            <td><span class="bm-tag {% if account.is_active %}bm-tag-green{% else %}bm-tag-red{% endif %}">{% if account.is_active %}啟用{% else %}停用{% endif %}</span></td>
+            <td><a class="bm-text-button" href="{% url 'customer_edit' account.pk %}">編輯帳號與授權</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% else %}
+<section class="bm-panel bm-empty">尚未建立任何客戶帳號。請點選右上角「＋ 新增客戶帳號」，輸入所屬公司與窗口資訊即可開始依公司分層管理。</section>
+{% endif %}
+{% endblock %}

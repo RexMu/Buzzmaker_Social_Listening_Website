@@ -1,0 +1,56 @@
+{% extends 'base.html' %}{% block content %}
+<div class="bm-heading"><div><p class="bm-eyebrow">{{ eyebrow }}</p><h1>{{ title }}。</h1></div></div>
+<section class="bm-panel editor-panel">
+  <form method="post" class="editor-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    {% for field in form %}
+      {% if field.name != 'members' %}
+      <div class="form-row {% if field.field.widget.input_type == 'checkbox' %}checkbox-row{% endif %}">
+        {{ field.label_tag }}{{ field }}{% if field.help_text %}<p class="helptext">{{ field.help_text }}</p>{% endif %}{{ field.errors }}
+      </div>
+      {% endif %}
+    {% endfor %}
+    <div class="form-row">
+      <label>可存取的專案成員授權</label>
+      <div class="bm-member-picker">
+        <div class="bm-member-section">
+          <h3>內部負責員工</h3>
+          {% if employee_members %}
+          <div class="bm-member-grid">
+            {% for u in employee_members %}
+            <label class="bm-member-item"><input type="checkbox" name="members" value="{{ u.pk }}" {% if u.pk in selected_ids %}checked{% endif %}><span>{{ u.display_name }}（{{ u.username }}）{% if not u.is_active %}（已停用）{% endif %}</span></label>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p class="bm-muted">尚無員工帳號。</p>
+          {% endif %}
+        </div>
+        <div class="bm-member-section">
+          <h3>客戶帳號（第一層：公司 → 第二層：該公司下帳號）</h3>
+          {% if customer_groups %}
+          <div class="bm-company-groups">
+            {% for company_name, members in customer_groups %}
+            <details class="bm-company-group" open>
+              <summary class="bm-company-summary">
+                <span>{{ company_name }}（{{ members|length }} 位）</span>
+              </summary>
+              <div class="bm-member-grid">
+                {% for u in members %}
+                <label class="bm-member-item"><input type="checkbox" name="members" value="{{ u.pk }}" {% if u.pk in selected_ids %}checked{% endif %}><span>{{ u.display_name }}（{{ u.username }}）{% if not u.is_active %}（已停用）{% endif %}</span></label>
+                {% endfor %}
+              </div>
+            </details>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p class="bm-muted">尚無客戶帳號，可先至「客戶帳號」新增。</p>
+          {% endif %}
+        </div>
+      </div>
+      {{ form.members.errors }}
+    </div>
+    <div class="bm-actions"><button class="bm-button bm-primary" type="submit">儲存</button><a class="bm-button" href="{% url 'projects' %}">返回列表</a></div>
+  </form>
+</section>
+{% endblock %}

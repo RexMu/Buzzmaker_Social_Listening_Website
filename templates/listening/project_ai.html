@@ -1,0 +1,76 @@
+{% extends 'base.html' %}{% block content %}
+<div class="bm-heading">
+  <div>
+    <p class="bm-eyebrow">PROJECT AI ANALYSIS</p>
+    <h1>AI 分析設定。<span class="bm-heading-project">{{ project.name }}</span></h1>
+    <p class="bm-subtitle">步驟 1 產生分析草稿 → 步驟 2 審閱與微調內容 → 確認發布後才會顯示在專案總覽「最新討論」上方。</p>
+  </div>
+  <div class="bm-heading-right">
+    <a class="bm-button" href="{% url 'project_data' project.pk %}">返回聲量總覽</a>
+    <a class="bm-button" href="{% url 'api_settings' %}">全站 API 設定</a>
+  </div>
+</div>
+
+{% if not cfg.enabled or not cfg.api_key_encrypted %}
+<div class="notice">全站 AI API 尚未啟用或未填入 API Key。請先前往 <a href="{% url 'api_settings' %}">API 設定</a> 完成設定後，再執行即時 AI 分析（仍可直接手動編輯並發布摘要）。</div>
+{% endif %}
+
+<section class="bm-panel bm-ai-step">
+  <div class="bm-panel-head">
+    <div>
+      <h2>步驟 1：指定區間並執行 AI 分析（僅產生草稿）</h2>
+      <p class="bm-panel-sub">分析結果會先填入下方草稿框供你檢查，確認送出前不會變更前台客戶看到的內容。</p>
+    </div>
+    {% if analysis and analysis.published %}
+    <span class="bm-tag bm-tag-green">前台顯示中</span>
+    {% else %}
+    <span class="bm-tag">前台尚未顯示</span>
+    {% endif %}
+  </div>
+  <form method="post" class="bm-ai-run-form" data-upload-form>
+    {% csrf_token %}
+    <input type="hidden" name="mode" value="analyze">
+    <label>{{ analyze_form.period.label }}{{ analyze_form.period }}</label>
+    <button type="submit" class="bm-button bm-dark">✦ 執行 AI 分析（產生草稿）</button>
+  </form>
+  {% if analysis and analysis.draft_generated_at %}
+  <div class="bm-ai-meta-bar">
+    <span>最近草稿時間：<b>{{ analysis.draft_generated_at|date:'Y/m/d H:i' }}</b></span>
+    <span>區間：<b>{{ analysis.get_draft_period_display }}</b>（{{ analysis.draft_date_from|date:'Y/m/d' }} – {{ analysis.draft_date_to|date:'Y/m/d' }}）</span>
+    <span>模型：<b>{{ analysis.draft_model }}</b></span>
+    {% if analysis.draft_prompt_tokens or analysis.draft_output_tokens %}
+    <span>用量：輸入 {{ analysis.draft_prompt_tokens }}／輸出 {{ analysis.draft_output_tokens }} tokens（預估 USD ${{ analysis.draft_estimated_cost }}）</span>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="bm-panel bm-ai-step">
+  <div class="bm-panel-head">
+    <div>
+      <h2>步驟 2：審閱微調並確認發布至前台</h2>
+      <p class="bm-panel-sub">你可以自由修改下方文字；點擊「確認發布至前台」後，才會正式呈現於專案總覽「最新討論」上方。</p>
+    </div>
+    {% if analysis and analysis.published %}
+    <form method="post" data-confirm="確定要暫時從前台隱藏這份 AI 摘要？草稿仍會保留。">
+      {% csrf_token %}
+      <input type="hidden" name="mode" value="unpublish">
+      <button type="submit" class="bm-button">暫時從前台隱藏</button>
+    </form>
+    {% endif %}
+  </div>
+  <form method="post" class="editor-form">
+    {% csrf_token %}
+    <input type="hidden" name="mode" value="publish">
+    {{ publish_form.non_field_errors }}
+    {% for field in publish_form %}
+    <div class="form-row">
+      {{ field.label_tag }}{{ field }}{{ field.errors }}
+    </div>
+    {% endfor %}
+    <div class="bm-actions">
+      <button type="submit" class="bm-button bm-primary">確認發布至前台</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -1,8 +1,10 @@
 from django import forms
+from django.conf import settings
 from django.contrib.auth import password_validation
 from django.db.models import Q
 from .excel import STANDARD_RATINGS
-from .models import Project, User, SentimentAlias
+from .models import AISettings, Project, ProjectAIAnalysis, SentimentAlias, User
+
 
 class StyledForm:
     def style_fields(self):
@@ -10,14 +12,17 @@ class StyledForm:
             if not isinstance(field.widget, (forms.CheckboxInput, forms.CheckboxSelectMultiple)):
                 field.widget.attrs['class'] = 'field-input'
 
+
 class MemberChoiceField(forms.ModelMultipleChoiceField):
     def label_from_instance(self, obj):
         suffix = '（已停用）' if not obj.is_active else ''
-        return f'{obj.display_name}（{obj.username}）{suffix}'
+        company = f'〔{obj.company}〕' if obj.role == User.Role.CUSTOMER and obj.company else ''
+        return f'{company}{obj.display_name}（{obj.username}）{suffix}'
 
 
 class ProjectForm(StyledForm, forms.ModelForm):
     members = MemberChoiceField(label='可存取的客戶／員工', queryset=User.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+
     class Meta:
         model = Project
         fields = ['name', 'client', 'primary_brand', 'description', 'active']
@@ -28,25 +33,28 @@ class ProjectForm(StyledForm, forms.ModelForm):
         base = User.objects.filter(is_superuser=False).exclude(role=User.Role.ADMIN)
         if self.instance.pk:
             existing_ids = list(self.instance.members.values_list('pk', flat=True))
-            self.fields['members'].queryset = base.filter(Q(is_active=True) | Q(pk__in=existing_ids)).order_by('-is_active', 'username')
+            self.fields['members'].queryset = base.filter(Q(is_active=True) | Q(pk__in=existing_ids)).order_by('-is_active', 'company', 'username')
             self.fields['members'].initial = self.instance.members.all()
         else:
-            self.fields['members'].queryset = base.filter(is_active=True).order_by('username')
+            self.fields['members'].queryset = base.filter(is_active=True).order_by('company', 'username')
         self.style_fields()
+
 
 class AccountForm(StyledForm, forms.ModelForm):
     password = forms.CharField(label='新密碼', required=False, widget=forms.PasswordInput, help_text='至少 8 字元（不可為常見弱密碼或純數字）；編輯時留白會保留原密碼。')
     password_confirm = forms.CharField(label='再次輸入密碼', required=False, widget=forms.PasswordInput)
     projects = forms.ModelMultipleChoiceField(label='可存取的專案', queryset=Project.objects.all(), required=False, widget=forms.CheckboxSelectMultiple)
+
     class Meta:
         model = User
-        fields = ['username', 'first_name', 'email', 'role', 'is_active']
-        labels = {'username': '登入帳號', 'first_name': '姓名／團隊名稱', 'email': '電子郵件', 'role': '角色', 'is_active': '啟用帳號'}
+        fields = ['username', 'first_name', 'email', 'company', 'role', 'is_active']
+        labels = {'username': '登入帳號', 'first_name': '姓名／團隊名稱', 'email': '電子郵件', 'company': '所屬公司／品牌（客戶選填）', 'role': '角色', 'is_active': '啟用帳號'}
 
     def __init__(self, *args, actor=None, **kwargs):
         self.actor = actor
         super().__init__(*args, **kwargs)
         self.fields['email'].required = True
+        self.fields['company'].widget.attrs['list'] = 'company-options'
         if not self.instance.pk:
             self.fields['password'].required = True
             self.fields['password_confirm'].required = True
@@ -73,27 +81,125 @@ class AccountForm(StyledForm, forms.ModelForm):
                     self.add_error(field, '至少需要保留一位啟用的管理員。')
         return data
 
+
+class CustomerAccountForm(StyledForm, forms.ModelForm):
+    """獨立的客戶帳號表單（固定為客戶角色並強化所屬公司分層管理）。"""
+    password = forms.CharField(label='新密碼', required=False, widget=forms.PasswordInput, help_text='至少 8 字元（不可為常見弱密碼或純數字）；編輯時留白會保留原密碼。')
+    password_confirm = forms.CharField(label='再次輸入密碼', required=False, widget=forms.PasswordInput)
+    projects = forms.ModelMultipleChoiceField(label='可檢視的授權專案', queryset=Project.objects.all(), required=False, widget=forms.CheckboxSelectMultiple)
+
+    class Meta:
+        model = User
+        fields = ['company', 'username', 'first_name', 'email', 'is_active']
+        labels = {'company': '所屬公司／品牌', 'username': '登入帳號（可填 Email）', 'first_name': '窗口姓名／稱呼', 'email': '電子郵件（接收更新通知用）', 'is_active': '啟用帳號'}
+
+    def __init__(self, *args, initial_company='', **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['company'].required = True
+        self.fields['company'].widget.attrs.update({'list': 'company-options', 'placeholder': '輸入新公司名稱或從既有公司選取'})
+        self.fields['email'].required = True
+        if not self.instance.pk:
+            self.fields['password'].required = True
+            self.fields['password_confirm'].required = True
+            if initial_company:
+                self.fields['company'].initial = initial_company
+        else:
+            self.fields['projects'].initial = self.instance.projects.all()
+        self.style_fields()
+
+    def clean_company(self):
+        return (self.cleaned_data.get('company') or '').strip()
+
+    def clean(self):
+        data = super().clean()
+        password = data.get('password')
+        if password != data.get('password_confirm'):
+            self.add_error('password_confirm', '兩次輸入的密碼不同。')
+        if password:
+            candidate = User(username=data.get('username', ''), first_name=data.get('first_name', ''), email=data.get('email', ''))
+            password_validation.validate_password(password, candidate)
+        return data
+
+
 class UploadForm(StyledForm, forms.Form):
     file = forms.FileField(label='每日完整 Excel', widget=forms.FileInput(attrs={'accept': '.xlsx'}))
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.style_fields()
 
+
 class ReviewForm(StyledForm, forms.Form):
     confirm_scope = forms.BooleanField(label='已確認專案、資料涵蓋期間與本次差異')
-    confirm_removed = forms.BooleanField(label='確認讓新版缺少的舊紀錄從目前發布版本移除（舊版仍保留）', required=False)
+    notify_customers = forms.BooleanField(label='發布後寄送更新通知信給專案客戶', required=False)
+
     def __init__(self, version, *args, **kwargs):
         self.version = version
+        self.removed_count = int(version.summary.get('removed') or 0)
         super().__init__(*args, **kwargs)
         aliases = list(SentimentAlias.objects.filter(project=version.project).values_list('target', flat=True))
         for i, item in enumerate(version.review.get('ratings', [])):
             labels = list(dict.fromkeys(item['suggestions'] + list(STANDARD_RATINGS) + aliases + [item['source']]))
-            self.fields[f'rating_{i}'] = forms.ChoiceField(label=f'「{item["source"]}」共 {item["count"]} 筆', choices=[('', '請選擇分類')] + [(label, f'保留「{label}」為獨立分類' if label == item['source'] else f'統一為「{label}」') for label in labels], help_text='第一字相同、第二字不同的候選：' + '、'.join(item['suggestions']) if item['suggestions'] else '此評價尚未識別，請確認分類。')
-        self.fields['confirm_removed'].required = bool(version.summary.get('removed'))
+            self.fields[f'rating_{i}'] = forms.ChoiceField(
+                label=f'「{item["source"]}」共 {item["count"]} 筆',
+                choices=[('', '請選擇分類')] + [(label, f'保留「{label}」為獨立分類' if label == item['source'] else f'統一為「{label}」') for label in labels],
+                help_text='第一字相同、第二字不同的候選：' + '、'.join(item['suggestions']) if item['suggestions'] else '此評價尚未識別，請確認分類。',
+            )
+        # 僅在確實缺少舊紀錄時顯示紅色警示勾選框，並預設勾選「保留舊資料僅追加」
+        if self.removed_count > 0:
+            self.fields['keep_existing'] = forms.BooleanField(
+                label=f'本次上傳資料量少於目前總數（缺少 {self.removed_count} 筆），可能未包含舊紀錄，是否保留舊資料僅追加上傳筆數？',
+                required=False,
+                initial=True,
+                help_text='保持勾選會自動保留舊紀錄並以新版更新重複或小幅修改的項目；取消勾選則會將缺少的舊紀錄自目前版本移除（舊版仍保留於歷史紀錄）。',
+            )
+        has_smtp = bool(settings.EMAIL_HOST)
+        self.fields['notify_customers'].initial = has_smtp
+        self.fields['notify_customers'].help_text = (
+            '將逐封獨立寄出專案更新摘要給已授權且啟用中的客戶帳號。'
+            if has_smtp
+            else '目前尚未在 .env 設定 SMTP 寄信服務；勾選後發布仍會成功，但不會實際寄出信件。'
+        )
         self.style_fields()
 
     def mappings(self):
         return {item['source']: self.cleaned_data[f'rating_{i}'] for i, item in enumerate(self.version.review.get('ratings', []))}
+
+
+class AISettingsForm(StyledForm, forms.ModelForm):
+    api_key = forms.CharField(label='API Key', required=False, widget=forms.PasswordInput(render_value=False), help_text='以加密格式儲存；編輯時留白會保留原金鑰。')
+
+    class Meta:
+        model = AISettings
+        fields = ['enabled', 'provider', 'model_name', 'base_url', 'input_price_per_million', 'output_price_per_million']
+        widgets = {
+            'base_url': forms.URLInput(attrs={'placeholder': '選填；使用 OpenAI 相容端點時必填，例如 https://openrouter.ai/api/v1'}),
+            'model_name': forms.TextInput(attrs={'placeholder': '例如 gemini-2.5-flash 或 gpt-4o-mini'}),
+            'input_price_per_million': forms.NumberInput(attrs={'step': '0.0001', 'min': '0'}),
+            'output_price_per_million': forms.NumberInput(attrs={'step': '0.0001', 'min': '0'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.style_fields()
+
+
+class ProjectAIAnalyzeForm(StyledForm, forms.Form):
+    period = forms.ChoiceField(label='選擇 AI 分析區間', choices=ProjectAIAnalysis.Period.choices)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.style_fields()
+
+
+class ProjectAIPublishForm(StyledForm, forms.Form):
+    summary = forms.CharField(label='本期資料摘要（可自由微調潤飾）', widget=forms.Textarea(attrs={'rows': 6}))
+    alerts = forms.CharField(label='可能提醒與風險預警（可自由微調潤飾）', required=False, widget=forms.Textarea(attrs={'rows': 5}))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.style_fields()
+
 
 class FilterForm(StyledForm, forms.Form):
     start = forms.DateField(label='起始日期', widget=forms.DateInput(attrs={'type': 'date'}))

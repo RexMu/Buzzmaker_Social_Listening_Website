@@ -557,8 +557,146 @@ button, input, select { font: inherit; }
 }
 
 /* 響應式斷點（確保至 320px 皆無水平捲動溢出） */
+/* 標題紅字專案名、AI 摘要卡、KPI 跳轉卡、提示氣泡、拖放區、紅色警示框、客戶兩層管理與 API 設定 */
+.bm-heading-project { color: #c90b18; margin-left: 4px; }
+#app .bm-button.bm-ai-btn { border-color: rgba(201, 11, 24, 0.4); color: #c90b18; background: #fffefb; }
+#app .bm-button.bm-ai-btn:hover { background: #fdf2f2; border-color: #c90b18; }
+
+/* 可點擊 KPI 卡片與懸停／點擊提示氣泡 */
+.bm-stat-clickable { position: relative; cursor: pointer; }
+.bm-stat-clickable:hover { border-color: #c90b18 !important; }
+.bm-stat-overlay { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
+.bm-stat-link { color: #c90b18; font-weight: 600; }
+.bm-pn-group { display: inline-flex; align-items: center; gap: 6px; position: relative; z-index: 3; }
+.bm-tip-wrap { position: relative; display: inline-flex; align-items: center; z-index: 4; }
+.bm-tip-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid #cfc8bc;
+  background: #faf8f3;
+  color: #57524c;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+}
+.bm-tip-btn:hover, .bm-tip-wrap.is-open .bm-tip-btn { border-color: #c90b18; color: #c90b18; background: #fdf2f2; }
+.bm-tip-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 260px;
+  max-width: calc(100vw - 40px);
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #292724;
+  color: #faf8f3;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-line;
+  text-align: left;
+  box-shadow: 0 12px 32px rgba(41, 39, 36, 0.24);
+  z-index: 40;
+  pointer-events: none;
+}
+.bm-tip-pop-right { left: auto; right: 0; transform: none; }
+.bm-tip-wrap:hover .bm-tip-pop,
+.bm-tip-wrap:focus-within .bm-tip-pop,
+.bm-tip-wrap.is-open .bm-tip-pop { display: block; }
+
+/* 總覽頁 AI 輿情摘要卡片 */
+.bm-ai-card { margin-bottom: 22px; border-left: 3.5px solid #c90b18 !important; }
+.bm-ai-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px; }
+.bm-ai-block { background: #faf8f3; border: 1px solid #ebe6dc; border-radius: 10px; padding: 16px 18px; }
+.bm-ai-block.bm-ai-alerts { background: #fdf4f3; border-color: #f2d0cc; }
+.bm-ai-block h3 { font-size: 13px; font-weight: 700; color: #292724; margin-bottom: 10px !important; }
+.bm-ai-block.bm-ai-alerts h3 { color: #970815; }
+.bm-ai-text { font-size: 13px; line-height: 1.85; color: #292724; }
+
+/* 上傳拖放區狀態與紅色警示框 */
+.bm-upload.is-dragover { border-color: #c90b18 !important; background: #fff5f4 !important; }
+.bm-drop-status { margin-top: 10px !important; font-size: 12.5px; font-weight: 600; color: #355422; min-height: 18px; }
+.bm-drop-status.is-error { color: #970815; }
+.bm-danger-box {
+  background: #fdf1f0;
+  border: 1.5px solid #d92d20;
+  border-left: 4px solid #c90b18;
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+.bm-danger-title {
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  color: #970815;
+  margin-bottom: 4px;
+}
+.bm-danger-box label { color: #7a0912; }
+
+/* 帳號子分頁、客戶兩層管理與專案分組授權 */
+.bm-subtabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+.bm-subtab {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #e4dfd6;
+  background: #fffefb;
+  font-size: 13px;
+  font-weight: 600;
+  color: #57524c;
+}
+.bm-subtab.active { background: #292724; border-color: #292724; color: #faf8f3; }
+.bm-two-tier { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 18px; align-items: start; }
+.bm-tier-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.bm-tier-head h2 { font-size: 15px; }
+.bm-tier-head span { font-size: 12px; color: #7a746c; }
+.bm-company-list { display: flex; flex-direction: column; gap: 6px; }
+.bm-company-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  color: #292724;
+  background: #faf8f3;
+}
+.bm-company-item:hover { border-color: #d6cfc4; }
+.bm-company-item.active { background: #fdf2f2; border-color: #c90b18; color: #970815; font-weight: 700; }
+.bm-company-count { font-size: 11px; color: #7a746c; white-space: nowrap; }
+.bm-company-item.active .bm-company-count { color: #c90b18; }
+
+.bm-member-picker { display: grid; gap: 16px; }
+.bm-member-section { background: #faf8f3; border: 1px solid #e4dfd6; border-radius: 10px; padding: 16px; }
+.bm-member-section h3 { font-size: 13px; font-weight: 700; margin-bottom: 12px !important; color: #292724; }
+.bm-member-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 14px; }
+.bm-member-item { display: flex !important; align-items: center; gap: 8px; font-size: 13px !important; font-weight: 400 !important; cursor: pointer; }
+.bm-company-groups { display: grid; gap: 10px; }
+.bm-company-group { background: #fffefb; border: 1px solid #e4dfd6; border-radius: 8px; padding: 10px 14px; }
+.bm-company-summary { cursor: pointer; font-weight: 700; font-size: 13px; color: #292724; padding: 4px 0 8px; }
+
+/* API 設定與專案 AI 分析頁 */
+.bm-api-layout { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 18px; align-items: start; }
+.bm-api-form { margin-top: 18px; }
+.bm-pricing-list { display: grid; gap: 12px; margin-top: 16px; }
+.bm-pricing-item { padding: 14px; border-radius: 10px; background: #faf8f3; border: 1px solid #e4dfd6; }
+.bm-pricing-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.bm-ai-step { margin-bottom: 20px; }
+.bm-ai-run-form { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.bm-ai-run-form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; min-width: 180px; }
+.bm-ai-meta-bar { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #efeae1; font-size: 12px; color: #67625c; }
+.bm-audit-action { font-weight: 700; color: #292724; margin-bottom: 3px; }
+
 @media (max-width: 1024px) {
   #app .bm-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bm-two-tier, .bm-api-layout, .bm-ai-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 900px) {
   #app .bm-sidebar, #app .bm-main, #app .bm-topbar, #app .bm-footer { padding-left: 24px; padding-right: 24px; }

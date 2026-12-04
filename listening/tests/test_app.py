@@ -371,3 +371,130 @@ class AppTests(TestCase):
         multi = self.client.get(reverse('projects'))
         self.assertEqual(multi.status_code, 200)
         self.assertContains(multi, 'NH')
+
+    def test_keep_existing_with_fuzzy_update_and_hide_when_no_removed(self):
+        from .factories import mutate_workbook
+        # 首次上傳：沒有缺少舊紀錄，表單不應出現 keep_existing 警示框
+        first_draft = self.stage()
+        self.client.force_login(self.employee)
+        review_page = self.client.get(reverse('import_review', args=[self.project.pk, first_draft.pk]))
+        self.assertNotContains(review_page, 'bm-danger-box')
+        self.assertContains(review_page, self.project.name)
+        publish_import(first_draft, self.employee, {'負面': '負評'})
+
+        # 第二次上傳：拿掉原本 voice 紀錄（缺少 1 筆），並把平衡置入內文改 1 個錯字（小幅修改應視為更新而非重複）
+        def tweak_exec(w):
+            w['LG聲量'].delete_rows(2, 1)
+            w['平衡置入']['F2'].value = '範例執行內容！'
+        raw2 = mutate_workbook(workbook_bytes(rating='負評'), tweak_exec)
+        self.project.refresh_from_db()
+        second_draft = stage_import(self.project, self.employee, SimpleUploadedFile('partial.xlsx', raw2))
+        review_page2 = self.client.get(reverse('import_review', args=[self.project.pk, second_draft.pk]))
+        self.assertContains(review_page2, 'bm-danger-box')
+        self.assertContains(review_page2, '是否保留舊資料僅追加上傳筆數')
+        # 保持預設勾選 keep_existing 送出
+        post = self.client.post(reverse('import_review', args=[self.project.pk, second_draft.pk]), {
+            'confirm_scope': 'on',
+            'keep_existing': 'on',
+        })
+        self.assertEqual(post.status_code, 302)
+        self.project.refresh_from_db()
+        # 原本那筆 voice 舊紀錄有被保留，且平衡置入沒有變成 2 筆重複（小幅改錯字被覆蓋更新）
+        self.assertEqual(self.project.current_version.records.filter(kind='voice').count(), 1)
+        self.assertEqual(self.project.current_version.records.filter(kind='execution').count(), 1)
+        self.assertEqual(self.project.current_version.records.get(kind='execution').payload['body'], '範例執行內容！')
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', EMAIL_HOST='smtp.example.test')
+    def test_publish_sends_individual_notification_emails_to_customers(self):
+        from django.core import mail
+        self.customer.email = 'client1@example.com'
+        self.customer.save(update_fields=['email'])
+        c2 = User.objects.create_user('client2', password='Test-only-Password-482!', role='customer', email='client2@example.com', company='測試公司')
+        self.project.members.add(c2)
+        draft = self.stage(rating='負評')
+        self.client.force_login(self.employee)
+        resp = self.client.post(reverse('import_review', args=[self.project.pk, draft.pk]), {
+            'confirm_scope': 'on',
+            'notify_customers': 'on',
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual([m.to for m in mail.outbox], [['client1@example.com'], ['client2@example.com']])
+        self.assertIn(self.project.name, mail.outbox[0].subject)
+        self.assertTrue(AuditEvent.objects.filter(project=self.project, action='update_email_sent').exists())
+
+    def test_pn_ratio_tooltips_clickable_cards_and_audit_chinese_summary(self):
+        self.client.force_login(self.manager)
+        # 建立 Demo 專案（含 52 篇聲量與已發布 AI 摘要）
+        self.client.post(reverse('project_create_demo'))
+        demo = Project.objects.get(name='NovaHome 智慧家電（Demo）')
+        dash = self.client.get(reverse('project_data', args=[demo.pk]))
+        self.assertEqual(dash.status_code, 200)
+        self.assertContains(dash, '目前資料更新至')
+        self.assertContains(dash, 'PN 比')
+        self.assertContains(dash, '本數字為所有指定關鍵字的輿情總數')
+        self.assertContains(dash, 'PN 值代表正負面比例')
+        self.assertContains(dash, 'AI 輿情摘要與可能提醒')
+        self.assertContains(dash, reverse('project_ai', args=[demo.pk]))
+        # 驗證操作紀錄已轉為繁體中文摘要
+        audit_page = self.client.get(reverse('audit'))
+        self.assertContains(audit_page, '建立 Demo 示範專案')
+        self.assertContains(audit_page, '發布數據版本')
+        self.assertNotContains(audit_page, 'demo_project_created')
+
+    def test_two_tier_customer_management_and_ai_draft_publish_workflow(self):
+        from unittest.mock import patch
+        from listening.models import AISettings, ProjectAIAnalysis
+        # 客戶帳號兩層管理（公司 -> 帳號）
+        self.client.force_login(self.manager)
+        create_c = self.client.post(reverse('customer_create'), {
+            'company': '台灣博創客戶A',
+            'username': 'vip@clienta.com',
+            'first_name': '王小明',
+            'email': 'vip@clienta.com',
+            'is_active': 'on',
+            'password': 'VipPass2026!',
+            'password_confirm': 'VipPass2026!',
+            'projects': [self.project.pk],
+        })
+        self.assertEqual(create_c.status_code, 302)
+        cust_page = self.client.get(reverse('customers'), {'company': '台灣博創客戶A'})
+        self.assertContains(cust_page, '台灣博創客戶A')
+        self.assertContains(cust_page, '王小明')
+        # 非管理員不可存取 API 設定與 AI 分析設定
+        self.client.force_login(self.employee)
+        self.assertEqual(self.client.get(reverse('api_settings')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('project_ai', args=[self.project.pk])).status_code, 403)
+        # 管理員設定加密 API Key 與價格
+        self.client.force_login(self.manager)
+        save_api = self.client.post(reverse('api_settings'), {
+            'enabled': 'on',
+            'provider': 'gemini',
+            'api_key': 'AIzaSyTestSecretKey9876543210',
+            'model_name': 'gemini-2.5-flash',
+            'base_url': '',
+            'input_price_per_million': '0.3000',
+            'output_price_per_million': '2.5000',
+        })
+        self.assertEqual(save_api.status_code, 302)
+        cfg = AISettings.get_solo()
+        self.assertNotIn('AIzaSyTestSecretKey9876543210', cfg.api_key_encrypted)
+        self.assertIn('••••', cfg.api_key_hint)
+        # 發布專案資料並執行兩段式 AI 分析（草稿不直接上前台，確認發布才上前台）
+        self.publish()
+        with patch('listening.ai_service.call_ai_model', return_value=('{"summary":"• AI 摘要初稿","alerts":"• AI 風險提醒初稿"}', 1200, 300)):
+            gen = self.client.post(reverse('project_ai', args=[self.project.pk]), {'mode': 'analyze', 'period': 'month'})
+            self.assertEqual(gen.status_code, 302)
+        analysis = ProjectAIAnalysis.objects.get(project=self.project)
+        self.assertFalse(analysis.published)
+        self.assertIn('AI 摘要初稿', analysis.draft_summary)
+        # 前台尚未顯示草稿
+        self.assertNotContains(self.client.get(reverse('project_data', args=[self.project.pk])), 'AI 摘要初稿')
+        # 管理員微調後確認發布至前台
+        pub = self.client.post(reverse('project_ai', args=[self.project.pk]), {
+            'mode': 'publish',
+            'summary': '• 管理員審閱後的正式摘要',
+            'alerts': '• 管理員審閱後的提醒事項',
+        })
+        self.assertEqual(pub.status_code, 302)
+        self.assertContains(self.client.get(reverse('project_data', args=[self.project.pk])), '管理員審閱後的正式摘要')

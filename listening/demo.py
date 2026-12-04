@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 from openpyxl import Workbook
 from .excel import HEADERS
-from .models import AuditEvent, Project
+from .models import AuditEvent, Project, ProjectAIAnalysis
 from .services import publish_import, stage_import
 
 # 擬真品牌討論範本（平台、版面、標題、內文、評價、基準回應數）
@@ -150,6 +150,36 @@ def create_demo_project(actor):
     try:
         version = stage_import(project, actor, uploaded)
         publish_import(version, actor, {}, confirm_removed=False)
+        today = timezone.localdate()
+        month_start = today.replace(day=1)
+        demo_summary = (
+            '• 本期 NovaHome 總討論聲量達 52 篇、累計回應熱度高，正評占比近半（PN 比表現穩健），顯示消費者對「靜音睡眠模式」與「濾網耗材高 CP 值」高度認可。\n'
+            '• 聲量主力集中於 Threads 與 PTT（合佔逾六成），檔期優惠情報與開箱實測有效帶動跨平台自然擴散。\n'
+            '• 競品比較中 NovaHome 提及度居首，較常與 AeroPure、KuroTech 同場比較；近期 15 筆平衡置入執行順利補足保養與售後資訊。'
+        )
+        demo_alerts = (
+            '• 售後排修與物流等待提醒：Dcard 與 Threads 出現少數客服排修等待三天及檔期配送延遲的負評討論，建議持續追蹤回覆時效並於官網強化進度通知。\n'
+            '• 水箱感應與初次配對痛點：零星貼文反映水箱浮球偶發誤報滿水與 2.4GHz Wi-Fi 配對門檻，建議延續教學圖文與平衡置入降低新手困擾。'
+        )
+        ProjectAIAnalysis.objects.create(
+            project=project,
+            period=ProjectAIAnalysis.Period.MONTH,
+            draft_period=ProjectAIAnalysis.Period.MONTH,
+            draft_summary=demo_summary,
+            draft_alerts=demo_alerts,
+            draft_date_from=month_start,
+            draft_date_to=today,
+            draft_generated_at=timezone.now(),
+            draft_model='Demo 示範分析',
+            published=True,
+            published_summary=demo_summary,
+            published_alerts=demo_alerts,
+            published_date_from=month_start,
+            published_date_to=today,
+            published_period=ProjectAIAnalysis.Period.MONTH,
+            published_at=timezone.now(),
+            published_by=actor,
+        )
         AuditEvent.objects.create(
             project=project,
             actor=actor,

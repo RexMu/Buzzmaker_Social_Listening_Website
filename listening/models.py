@@ -9,6 +9,7 @@ class User(AbstractUser):
         ADMIN = 'admin', '管理員'
 
     role = models.CharField(max_length=12, choices=Role.choices, default=Role.CUSTOMER)
+    company = models.CharField('所屬公司／品牌', max_length=160, blank=True, default='')
 
     @property
     def is_manager(self):
@@ -133,3 +134,56 @@ class LoginAttempt(models.Model):
     key = models.CharField(max_length=64, unique=True)
     attempts = models.PositiveIntegerField(default=0)
     started_at = models.DateTimeField()
+
+
+class AISettings(models.Model):
+    """全站 AI API 設定（單筆設定，API Key 以加密格式儲存）。"""
+    class Provider(models.TextChoices):
+        GEMINI = 'gemini', 'Google Gemini'
+        OPENAI = 'openai', 'OpenAI'
+        COMPATIBLE = 'compatible', 'OpenAI 相容端點'
+
+    enabled = models.BooleanField('啟用 AI 分析', default=False)
+    provider = models.CharField('AI 供應商', max_length=20, choices=Provider.choices, default=Provider.GEMINI)
+    api_key_encrypted = models.TextField(blank=True, default='')
+    api_key_hint = models.CharField(max_length=40, blank=True, default='')
+    model_name = models.CharField('模型名稱', max_length=120, default='gemini-2.5-flash')
+    base_url = models.URLField('自訂 API 端點（選填）', max_length=300, blank=True, default='')
+    input_price_per_million = models.DecimalField('輸入單價（USD / 每百萬 Token）', max_digits=10, decimal_places=4, default=0)
+    output_price_per_million = models.DecimalField('輸出單價（USD / 每百萬 Token）', max_digits=10, decimal_places=4, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class ProjectAIAnalysis(models.Model):
+    """各專案 AI 輿情分析（區分草稿與已發布內容，確認後才顯示於前台）。"""
+    class Period(models.TextChoices):
+        WEEK = 'week', '本週'
+        MONTH = 'month', '本月'
+        QUARTER = 'quarter', '本季'
+
+    project = models.OneToOneField(Project, on_delete=models.CASCADE, related_name='ai_analysis')
+    period = models.CharField('分析範圍', max_length=12, choices=Period.choices, default=Period.MONTH)
+    draft_summary = models.TextField('草稿：本期資料摘要', blank=True, default='')
+    draft_alerts = models.TextField('草稿：可能提醒與預警', blank=True, default='')
+    draft_date_from = models.DateField(null=True, blank=True)
+    draft_date_to = models.DateField(null=True, blank=True)
+    draft_period = models.CharField(max_length=12, choices=Period.choices, default=Period.MONTH)
+    draft_generated_at = models.DateTimeField(null=True, blank=True)
+    draft_model = models.CharField(max_length=120, blank=True, default='')
+    draft_prompt_tokens = models.PositiveIntegerField(default=0)
+    draft_output_tokens = models.PositiveIntegerField(default=0)
+    draft_estimated_cost = models.DecimalField(max_digits=12, decimal_places=6, default=0)
+    published = models.BooleanField('於前台顯示', default=False)
+    published_summary = models.TextField('已發布：本期資料摘要', blank=True, default='')
+    published_alerts = models.TextField('已發布：可能提醒與預警', blank=True, default='')
+    published_date_from = models.DateField(null=True, blank=True)
+    published_date_to = models.DateField(null=True, blank=True)
+    published_period = models.CharField(max_length=12, choices=Period.choices, default=Period.MONTH)
+    published_at = models.DateTimeField(null=True, blank=True)
+    published_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')

@@ -19,17 +19,109 @@
   document.querySelectorAll('form[data-upload-form]').forEach(form => {
     const button = form.querySelector('button[type=submit]');
     const initialLabel = button ? button.textContent : '';
+    const isAiForm = Boolean(form.querySelector('input[name="mode"][value="analyze"]'));
     form.addEventListener('submit', () => {
       if (!button) return;
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
-      button.textContent = '正在檢查 Excel…';
+      button.textContent = isAiForm ? 'AI 正在分析中，請稍候…' : '正在檢查 Excel…';
     });
     window.addEventListener('pageshow', () => {
       if (!button) return;
       button.disabled = false;
       button.removeAttribute('aria-busy');
       button.textContent = initialLabel;
+    });
+  });
+
+  // 上傳區塊拖放檔案（放開即自動檢查並跳轉至預覽頁）
+  document.querySelectorAll('[data-dropzone]').forEach(zone => {
+    const form = zone.closest('form');
+    const input = zone.querySelector('input[type="file"]');
+    const status = zone.querySelector('[data-drop-status]');
+    if (!form || !input) return;
+
+    const showStatus = (msg, isError) => {
+      if (!status) return;
+      status.textContent = msg;
+      status.classList.toggle('is-error', Boolean(isError));
+    };
+
+    const prevent = event => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    ['dragenter', 'dragover'].forEach(ev => zone.addEventListener(ev, event => {
+      prevent(event);
+      zone.classList.add('is-dragover');
+      showStatus('放開滑鼠即可放入並自動檢查 Excel 檔案', false);
+    }));
+
+    ['dragleave', 'dragend'].forEach(ev => zone.addEventListener(ev, event => {
+      prevent(event);
+      if (!zone.contains(event.relatedTarget)) {
+        zone.classList.remove('is-dragover');
+        showStatus('', false);
+      }
+    }));
+
+    zone.addEventListener('drop', event => {
+      prevent(event);
+      zone.classList.remove('is-dragover');
+      const files = event.dataTransfer && event.dataTransfer.files;
+      if (!files || !files.length) return;
+      const file = files[0];
+      if (!file.name.toLowerCase().endsWith('.xlsx')) {
+        showStatus('僅接受 .xlsx 格式檔案，請重新拖放正確的 Excel 檔。', true);
+        return;
+      }
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+      showStatus(`已放入：${file.name}（${sizeKb} KB），正在自動檢查…`, false);
+      if (typeof form.requestSubmit === 'function') {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+    });
+
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      if (!file.name.toLowerCase().endsWith('.xlsx')) {
+        showStatus('僅接受 .xlsx 格式檔案。', true);
+        return;
+      }
+      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+      showStatus(`已選擇：${file.name}（${sizeKb} KB）`, false);
+    });
+  });
+
+  // 提示氣泡點擊切換（手機與滑鼠點擊皆可展開，並避免誤觸外層卡片連結）
+  document.querySelectorAll('.bm-tip-btn').forEach(btn => {
+    btn.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const wrap = btn.closest('.bm-tip-wrap');
+      const isOpen = wrap.classList.toggle('is-open');
+      btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      document.querySelectorAll('.bm-tip-wrap.is-open').forEach(other => {
+        if (other !== wrap) {
+          other.classList.remove('is-open');
+          const ob = other.querySelector('.bm-tip-btn');
+          if (ob) ob.setAttribute('aria-expanded', 'false');
+        }
+      });
+    });
+  });
+  document.addEventListener('click', () => {
+    document.querySelectorAll('.bm-tip-wrap.is-open').forEach(wrap => {
+      wrap.classList.remove('is-open');
+      const btn = wrap.querySelector('.bm-tip-btn');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
     });
   });
 
