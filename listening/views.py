@@ -26,6 +26,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from openpyxl import Workbook
+from .demo import create_demo_project
 from .excel import ExcelError, HEADERS
 from .forms import AccountForm, FilterForm, ProjectForm, ReviewForm, UploadForm
 from .models import AuditEvent, ImportVersion, LoginAttempt, Project, User
@@ -136,6 +137,14 @@ def project_edit(request, project_id=None):
         messages.success(request, '專案與授權已儲存。')
         return redirect('projects')
     return render(request, 'listening/edit.html', {**nav_context(request), 'form': form, 'title': '編輯專案' if project else '新增專案', 'eyebrow': 'PROJECT MANAGEMENT'})
+
+
+@manager_required
+@require_POST
+def project_create_demo(request):
+    project, _ = create_demo_project(request.user)
+    messages.success(request, f'已建立示範專案「{project.name}」並自動發布近 4 個月模擬數據。')
+    return redirect('project_data', project_id=project.pk)
 
 @manager_required
 def accounts(request):
@@ -265,7 +274,43 @@ def project_data(request, project_id, section='overview'):
     titles = {'overview': '聲量總覽', 'articles': '文章明細', 'competition': '競品分析', 'execution': '平衡置入'}
     query = request.GET.copy()
     query.pop('page', None)
-    context = {**nav_context(request, project), 'section': section, 'section_title': titles[section], 'version': version, 'version_arg': urlencode({'version': version.pk}) if version and version.pk != project.current_version_id else '', 'filter': form, 'page': page, 'query': query.urlencode(), 'chart': chart, 'stats': {'voice': len(voice), 'replies': sum(r['replies'] for r in voice), 'negative': rating_counts['負評'], 'execution': len(execution)}, 'platforms': platform_counts.most_common(), 'ratings': rating_counts.most_common(), 'brands': brand_counts.most_common()}
+    voice_total = len(voice)
+    replies_total = sum(r['replies'] for r in voice)
+    pos_count = rating_counts['正評']
+    neg_count = rating_counts['負評']
+    stats = {
+        'voice': voice_total,
+        'replies': replies_total,
+        'avg_replies': round(replies_total / voice_total, 1) if voice_total else 0,
+        'positive': pos_count,
+        'negative': neg_count,
+        'pos_rate': round(pos_count * 100 / voice_total) if voice_total else 0,
+        'neg_rate': round(neg_count * 100 / voice_total) if voice_total else 0,
+        'execution': len(execution),
+    }
+    platform_total = sum(platform_counts.values()) or 1
+    platforms_ranked = [(label, count, round(count * 100 / platform_total)) for label, count in platform_counts.most_common()]
+    rating_total = sum(rating_counts.values()) or 1
+    ratings_ranked = [(label, count, round(count * 100 / rating_total)) for label, count in rating_counts.most_common()]
+    brands_ranked = [(label, count, None) for label, count in brand_counts.most_common()]
+    context = {
+        **nav_context(request, project),
+        'section': section,
+        'section_title': titles[section],
+        'version': version,
+        'version_arg': urlencode({'version': version.pk}) if version and version.pk != project.current_version_id else '',
+        'filter': form,
+        'page': page,
+        'query': query.urlencode(),
+        'chart': chart,
+        'stats': stats,
+        'platforms': platform_counts.most_common(),
+        'platforms_ranked': platforms_ranked,
+        'ratings': rating_counts.most_common(),
+        'ratings_ranked': ratings_ranked,
+        'brands': brand_counts.most_common(),
+        'brands_ranked': brands_ranked,
+    }
     return render(request, 'listening/dashboard.html', context, status=200 if form.is_valid() else 400)
 
 @login_required

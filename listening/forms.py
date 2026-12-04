@@ -35,7 +35,7 @@ class ProjectForm(StyledForm, forms.ModelForm):
         self.style_fields()
 
 class AccountForm(StyledForm, forms.ModelForm):
-    password = forms.CharField(label='新密碼', required=False, widget=forms.PasswordInput, help_text='至少 10 字元；編輯時留白會保留原密碼。')
+    password = forms.CharField(label='新密碼', required=False, widget=forms.PasswordInput, help_text='至少 8 字元（不可為常見弱密碼或純數字）；編輯時留白會保留原密碼。')
     password_confirm = forms.CharField(label='再次輸入密碼', required=False, widget=forms.PasswordInput)
     projects = forms.ModelMultipleChoiceField(label='可存取的專案', queryset=Project.objects.all(), required=False, widget=forms.CheckboxSelectMultiple)
     class Meta:

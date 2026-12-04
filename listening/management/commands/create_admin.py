@@ -10,7 +10,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         username = input('管理員登入帳號：').strip()
         email = input('電子郵件：').strip()
-        password = getpass('密碼（至少 10 字元）：')
+        password = getpass('密碼（至少 8 字元）：')
         if password != getpass('再次輸入密碼：'):
             raise CommandError('兩次輸入的密碼不同。')
         user = User(username=username, email=email, role=User.Role.ADMIN, is_active=True)

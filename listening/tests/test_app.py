@@ -304,3 +304,52 @@ class AppTests(TestCase):
         self.assertEqual(csv_resp.status_code, 200)
         body = b''.join(csv_resp.streaming_content).decode('utf-8-sig')
         self.assertIn('洗衣機推薦', body)
+
+    def test_password_rule_allows_8_chars_and_email_username(self):
+        self.client.force_login(self.manager)
+        response = self.client.post(reverse('account_create'), {
+            'username': 'rex@buzzmaker.com.tw',
+            'first_name': 'Rex',
+            'email': 'rex@buzzmaker.com.tw',
+            'role': 'employee',
+            'is_active': 'on',
+            'password': 'Rex2026!',
+            'password_confirm': 'Rex2026!',
+            'projects': [self.project.pk],
+        })
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username='rex@buzzmaker.com.tw')
+        self.assertTrue(user.check_password('Rex2026!'))
+        # 少於 8 字元仍必須被拒絕
+        short_form = AccountForm({
+            'username': 'short@example.com',
+            'first_name': 'Short',
+            'email': 'short@example.com',
+            'role': 'customer',
+            'is_active': 'on',
+            'password': 'Ab1234!',
+            'password_confirm': 'Ab1234!',
+        }, actor=self.manager)
+        self.assertFalse(short_form.is_valid())
+
+    def test_manager_can_create_demo_project_and_non_managers_forbidden(self):
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.post(reverse('project_create_demo')).status_code, 403)
+        self.client.force_login(self.employee)
+        self.assertEqual(self.client.post(reverse('project_create_demo')).status_code, 403)
+        self.client.force_login(self.manager)
+        first_resp = self.client.post(reverse('project_create_demo'))
+        self.assertEqual(first_resp.status_code, 302)
+        demo = Project.objects.get(name='NovaHome 智慧家電（Demo）')
+        self.assertIsNotNone(demo.current_version)
+        self.assertEqual(demo.current_version.records.filter(kind='voice').count(), 52)
+        self.assertEqual(demo.current_version.records.filter(kind='competitor').count(), 30)
+        self.assertEqual(demo.current_version.records.filter(kind='execution').count(), 15)
+        self.assertTrue(AuditEvent.objects.filter(project=demo, action='demo_project_created').exists())
+        # 重複建立時應自動加上編號
+        second_resp = self.client.post(reverse('project_create_demo'))
+        self.assertEqual(second_resp.status_code, 302)
+        self.assertTrue(Project.objects.filter(name='NovaHome 智慧家電（Demo #2）').exists())
+        # Demo 專案預設不會自動授權給一般客戶
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get(reverse('project_data', args=[demo.pk])).status_code, 404)

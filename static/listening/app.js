@@ -1,14 +1,21 @@
 (() => {
   'use strict';
+
+  // 切換密碼顯示與隱藏
   document.querySelectorAll('[data-password]').forEach(button => button.addEventListener('click', () => {
     const input = document.getElementById(button.dataset.password);
+    if (!input) return;
     input.type = input.type === 'password' ? 'text' : 'password';
     button.textContent = input.type === 'password' ? '顯示' : '隱藏';
     button.setAttribute('aria-label', input.type === 'password' ? '顯示密碼' : '隱藏密碼');
   }));
+
+  // 重要操作送出前再次確認
   document.querySelectorAll('form[data-confirm]').forEach(form => form.addEventListener('submit', event => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   }));
+
+  // 上傳表單防止重複送出，並在返回頁面時復原按鈕狀態
   document.querySelectorAll('form[data-upload-form]').forEach(form => {
     const button = form.querySelector('button[type=submit]');
     const initialLabel = button ? button.textContent : '';
@@ -25,59 +32,151 @@
       button.textContent = initialLabel;
     });
   });
+
+  // 快速日期範圍按鈕（近 30 天、近 90 天、今年度）
+  document.querySelectorAll('[data-quick-range]').forEach(button => button.addEventListener('click', () => {
+    const form = button.closest('form');
+    if (!form) return;
+    const startInput = form.querySelector('input[name="start"]');
+    const endInput = form.querySelector('input[name="end"]');
+    if (!startInput || !endInput) return;
+    const base = endInput.value ? new Date(endInput.value + 'T00:00:00') : new Date();
+    const target = new Date(base.getTime());
+    const mode = button.dataset.quickRange;
+    if (mode === 'ytd') {
+      target.setMonth(0, 1);
+    } else {
+      const days = parseInt(mode, 10) || 30;
+      target.setDate(target.getDate() - (days - 1));
+    }
+    const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    startInput.value = fmt(target);
+    endInput.value = fmt(base);
+    form.submit();
+  }));
+
+  // 互動式品牌聲量趨勢圖（純 SVG，零外部依賴且符合嚴格 CSP）
   const host = document.getElementById('trend-chart');
   const source = document.getElementById('trend-data');
   if (!host || !source) return;
   const data = JSON.parse(source.textContent);
   const ns = 'http://www.w3.org/2000/svg';
+
   function node(tag, attrs, text) {
     const el = document.createElementNS(ns, tag);
     Object.entries(attrs || {}).forEach(([key, value]) => el.setAttribute(key, String(value)));
     if (text !== undefined) el.textContent = text;
     return el;
   }
+
   function draw() {
     host.replaceChildren();
-    const width = Math.max(190, host.clientWidth), height = 205;
-    const left = 34, right = 20, top = 12, bottom = 30;
+    const width = Math.max(220, host.clientWidth), height = 225;
+    const left = 36, right = 18, top = 16, bottom = 30;
     const iw = width - left - right, ih = height - top - bottom;
     const maximum = Math.max(4, Math.ceil(Math.max(0, ...data.map(d => d.value)) / 4) * 4);
     const x = i => left + (data.length < 2 ? iw / 2 : i / (data.length - 1) * iw);
     const y = n => top + ih - n / maximum * ih;
+
     const svg = node('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': '品牌討論聲量趨勢，依所選期間彙總，單位為篇'});
+    const defs = node('defs');
+    const grad = node('linearGradient', {id: 'bmTrendArea', x1: '0', y1: '0', x2: '0', y2: '1'});
+    grad.append(node('stop', {offset: '0%', 'stop-color': '#c90b18', 'stop-opacity': '0.18'}));
+    grad.append(node('stop', {offset: '100%', 'stop-color': '#c90b18', 'stop-opacity': '0.0'}));
+    defs.append(grad);
+    svg.append(defs);
+
     for (let i = 0; i <= 4; i++) {
       const value = maximum * i / 4;
-      svg.append(node('line', {x1: left, x2: width - right, y1: y(value), y2: y(value), stroke: '#ddd8d0', 'stroke-width': 1}));
-      svg.append(node('text', {x: left - 7, y: y(value) + 4, 'text-anchor': 'end'}, value));
+      const yy = y(value);
+      svg.append(node('line', {x1: left, x2: width - right, y1: yy, y2: yy, stroke: '#e8e2d8', 'stroke-width': 1, 'stroke-dasharray': i === 0 ? '' : '3 3'}));
+      svg.append(node('text', {x: left - 8, y: yy + 4, 'text-anchor': 'end'}, value));
     }
+
     if (data.length) {
       const line = data.map((d, i) => `${i ? 'L' : 'M'}${x(i)},${y(d.value)}`).join(' ');
       const area = `${line} L${x(data.length - 1)},${top + ih} L${x(0)},${top + ih} Z`;
-      svg.append(node('path', {d: area, fill: '#c90b18', 'fill-opacity': .06}));
-      svg.append(node('path', {d: line, fill: 'none', stroke: '#c90b18', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}));
-      const step = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor(iw / 65))));
+      svg.append(node('path', {d: area, fill: 'url(#bmTrendArea)'}));
+      svg.append(node('path', {d: line, fill: 'none', stroke: '#c90b18', 'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+
+      const guide = node('line', {x1: 0, x2: 0, y1: top, y2: top + ih, stroke: '#c90b18', 'stroke-opacity': 0.35, 'stroke-dasharray': '3 3', visibility: 'hidden'});
+      const activeDot = node('circle', {r: 5, fill: '#c90b18', stroke: '#fffefb', 'stroke-width': 2.5, visibility: 'hidden'});
+      const tipGroup = node('g', {class: 'bm-svg-tip', visibility: 'hidden'});
+      const tipBox = node('rect', {x: 0, y: 0, width: 118, height: 42, rx: 6, fill: '#292724'});
+      const tipDate = node('text', {x: 10, y: 16, class: 'bm-svg-tip-date'});
+      const tipVal = node('text', {x: 10, y: 33, class: 'bm-svg-tip-val'});
+      tipGroup.append(tipBox, tipDate, tipVal);
+      svg.append(guide, activeDot);
+
+      const step = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor(iw / 68))));
+      const hitWidth = data.length > 1 ? Math.max(10, iw / (data.length - 1)) : iw;
       data.forEach((d, i) => {
-        const mark = node('circle', {cx: x(i), cy: y(d.value), r: data.length > 60 ? 2 : 3.5, fill: '#c90b18'});
+        const cx = x(i), cy = y(d.value);
+        const mark = node('circle', {cx, cy, r: data.length > 60 ? 2 : 3.5, fill: '#fffefb', stroke: '#c90b18', 'stroke-width': 2});
         mark.append(node('title', {}, `${d.date}：${d.value} 篇`));
         svg.append(mark);
-        if (i === data.length - 1 || (i % step === 0 && x(data.length - 1) - x(i) > 48)) {
-          svg.append(node('text', {x: x(i), y: height - 6, 'text-anchor': 'middle'}, d.label));
+        if (i === data.length - 1 || (i % step === 0 && x(data.length - 1) - cx > 48)) {
+          svg.append(node('text', {x: cx, y: height - 6, 'text-anchor': 'middle'}, d.label));
         }
+        const hit = node('rect', {x: Math.max(left, cx - hitWidth / 2), y: top, width: hitWidth, height: ih, fill: 'transparent', class: 'bm-chart-hit'});
+        const showTip = () => {
+          guide.setAttribute('x1', cx);
+          guide.setAttribute('x2', cx);
+          guide.setAttribute('visibility', 'visible');
+          activeDot.setAttribute('cx', cx);
+          activeDot.setAttribute('cy', cy);
+          activeDot.setAttribute('visibility', 'visible');
+          tipDate.textContent = d.date;
+          tipVal.textContent = `${d.value} 篇討論`;
+          const tx = Math.min(Math.max(left, cx - 59), width - right - 118);
+          const ty = Math.max(4, cy - 52);
+          tipGroup.setAttribute('transform', `translate(${tx},${ty})`);
+          tipGroup.setAttribute('visibility', 'visible');
+        };
+        hit.addEventListener('mouseenter', showTip);
+        hit.addEventListener('click', showTip);
+        svg.append(hit);
+      });
+      svg.append(tipGroup);
+      svg.addEventListener('mouseleave', () => {
+        guide.setAttribute('visibility', 'hidden');
+        activeDot.setAttribute('visibility', 'hidden');
+        tipGroup.setAttribute('visibility', 'hidden');
       });
     }
     host.append(svg);
   }
+
   draw();
   new ResizeObserver(draw).observe(host);
+
   // 讓鍵盤與觸控裝置使用者不需滑鼠懸停也能查看每期精確數值。
   const details = document.createElement('details');
   details.className = 'chart-table';
-  const summary = document.createElement('summary'); summary.textContent = '查看逐期數值'; details.append(summary);
+  const summary = document.createElement('summary');
+  summary.textContent = '查看逐期數值';
+  details.append(summary);
   const table = document.createElement('table');
   const header = document.createElement('tr');
-  ['期間起日', '聲量（篇）'].forEach(text => { const cell = document.createElement('th'); cell.textContent = text; header.append(cell); });
-  const thead = document.createElement('thead'); thead.append(header); table.append(thead);
+  ['期間起日', '聲量（篇）'].forEach(text => {
+    const cell = document.createElement('th');
+    cell.textContent = text;
+    header.append(cell);
+  });
+  const thead = document.createElement('thead');
+  thead.append(header);
+  table.append(thead);
   const tbody = document.createElement('tbody');
-  data.forEach(d => {const row = document.createElement('tr');[d.date, d.value].forEach(v => {const cell = document.createElement('td');cell.textContent = String(v);row.append(cell);});tbody.append(row);});
-  table.append(tbody); details.append(table); host.after(details);
+  data.forEach(d => {
+    const row = document.createElement('tr');
+    [d.date, d.value].forEach(v => {
+      const cell = document.createElement('td');
+      cell.textContent = String(v);
+      row.append(cell);
+    });
+    tbody.append(row);
+  });
+  table.append(tbody);
+  details.append(table);
+  host.after(details);
 })();
