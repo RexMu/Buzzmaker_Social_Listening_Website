@@ -100,28 +100,135 @@
     });
   });
 
-  // 提示氣泡點擊切換（手機與滑鼠點擊皆可展開，並避免誤觸外層卡片連結）
-  document.querySelectorAll('.bm-tip-btn').forEach(btn => {
-    btn.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
+  // 標記 JS 已啟用，改由頂層浮動提示層呈現（避免被其他卡片層級遮擋）
+  document.documentElement.classList.add('bm-js');
+
+  // 頂層浮動提示氣泡：掛載於 document.body 最上層（z-index: 9999），確保桌機與手機皆不會被相鄰卡片或圖表遮擋
+  const tipButtons = document.querySelectorAll('.bm-tip-btn');
+  if (tipButtons.length) {
+    const floatingTip = document.createElement('div');
+    floatingTip.id = 'bm-floating-tip';
+    floatingTip.className = 'bm-floating-tip';
+    floatingTip.setAttribute('role', 'tooltip');
+    floatingTip.hidden = true;
+    document.body.appendChild(floatingTip);
+
+    let activeBtn = null;
+    let isPinned = false;
+
+    const positionTip = btn => {
+      if (!btn || floatingTip.hidden) return;
+      const rect = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pad = 12;
+      const tipW = floatingTip.offsetWidth;
+      const tipH = floatingTip.offsetHeight;
+      let left = rect.left + rect.width / 2 - tipW / 2;
+      left = Math.max(pad, Math.min(left, vw - tipW - pad));
+      let top = rect.bottom + 10;
+      if (top + tipH > vh - pad && rect.top - tipH - 10 >= pad) {
+        top = rect.top - tipH - 10;
+      } else {
+        top = Math.max(pad, Math.min(top, vh - tipH - pad));
+      }
+      floatingTip.style.left = `${Math.round(left)}px`;
+      floatingTip.style.top = `${Math.round(top)}px`;
+    };
+
+    const closeTip = () => {
+      if (activeBtn) {
+        activeBtn.setAttribute('aria-expanded', 'false');
+        const oldWrap = activeBtn.closest('.bm-tip-wrap');
+        if (oldWrap) oldWrap.classList.remove('is-open');
+      }
+      activeBtn = null;
+      isPinned = false;
+      floatingTip.hidden = true;
+    };
+
+    const openTip = (btn, pin) => {
       const wrap = btn.closest('.bm-tip-wrap');
-      const isOpen = wrap.classList.toggle('is-open');
-      btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-      document.querySelectorAll('.bm-tip-wrap.is-open').forEach(other => {
-        if (other !== wrap) {
-          other.classList.remove('is-open');
-          const ob = other.querySelector('.bm-tip-btn');
-          if (ob) ob.setAttribute('aria-expanded', 'false');
+      const source = wrap ? wrap.querySelector('.bm-tip-pop') : null;
+      if (!source) return;
+      if (activeBtn && activeBtn !== btn) {
+        activeBtn.setAttribute('aria-expanded', 'false');
+        const prevWrap = activeBtn.closest('.bm-tip-wrap');
+        if (prevWrap) prevWrap.classList.remove('is-open');
+      }
+      activeBtn = btn;
+      isPinned = Boolean(pin);
+      floatingTip.textContent = source.textContent.trim();
+      floatingTip.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      if (wrap) wrap.classList.add('is-open');
+      positionTip(btn);
+    };
+
+    tipButtons.forEach(btn => {
+      const wrap = btn.closest('.bm-tip-wrap');
+      btn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (activeBtn === btn && isPinned) {
+          closeTip();
+        } else {
+          openTip(btn, true);
         }
       });
+      if (wrap) {
+        wrap.addEventListener('mouseenter', () => {
+          if (!isPinned) openTip(btn, false);
+        });
+        wrap.addEventListener('mouseleave', () => {
+          if (!isPinned && activeBtn === btn) closeTip();
+        });
+      }
+      btn.addEventListener('focus', () => {
+        if (!isPinned) openTip(btn, false);
+      });
+      btn.addEventListener('blur', () => {
+        if (!isPinned && activeBtn === btn) closeTip();
+      });
     });
-  });
-  document.addEventListener('click', () => {
-    document.querySelectorAll('.bm-tip-wrap.is-open').forEach(wrap => {
-      wrap.classList.remove('is-open');
-      const btn = wrap.querySelector('.bm-tip-btn');
-      if (btn) btn.setAttribute('aria-expanded', 'false');
+
+    floatingTip.addEventListener('click', event => {
+      event.stopPropagation();
+    });
+    document.addEventListener('click', () => {
+      if (activeBtn) closeTip();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && activeBtn) closeTip();
+    });
+    window.addEventListener('resize', () => {
+      if (activeBtn) positionTip(activeBtn);
+    });
+    window.addEventListener('scroll', () => {
+      if (!activeBtn) return;
+      const rect = activeBtn.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        closeTip();
+      } else {
+        positionTip(activeBtn);
+      }
+    }, { passive: true });
+  }
+
+  // 信件範本編輯頁：點擊變數按鈕直接插入游標位置
+  document.querySelectorAll('[data-insert-var]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = document.getElementById(btn.dataset.insertTarget);
+      if (!target) return;
+      const token = btn.dataset.insertVar || '';
+      const start = typeof target.selectionStart === 'number' ? target.selectionStart : target.value.length;
+      const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : target.value.length;
+      target.value = target.value.slice(0, start) + token + target.value.slice(end);
+      target.focus();
+      const caret = start + token.length;
+      if (typeof target.setSelectionRange === 'function') {
+        target.setSelectionRange(caret, caret);
+      }
     });
   });
 

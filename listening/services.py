@@ -8,8 +8,9 @@ from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
+from .email_templates import render_update_email
 from .excel import parse_workbook, fingerprint
-from .models import AuditEvent, ImportVersion, Project, RecordRevision, SentimentAlias, User
+from .models import AuditEvent, EmailTemplateSettings, ImportVersion, Project, RecordRevision, SentimentAlias, User
 
 logger = logging.getLogger(__name__)
 FUZZY_MATCH_THRESHOLD = 0.70
@@ -111,18 +112,21 @@ def send_project_update_notifications(project, version, actor):
     counts = version.review.get('counts') or {}
     project_url = f'{settings.PUBLIC_URL}/projects/{project.pk}/'
     published_str = timezone.localtime(version.published_at).strftime('%Y/%m/%d %H:%M') if version.published_at else ''
-    subject = f'【BuzzMaker 輿情更新】{project.name} 數據已更新（截至 {date_to}）'
+    tpl_cfg = EmailTemplateSettings.get_solo()
 
     messages_to_send = []
     for user in recipients:
-        body = (
-            f'{user.display_name} 您好：\n\n'
-            f'專案「{project.name}」的最新輿情數據已更新並發布，歡迎登入平台檢視完整分析。\n\n'
-            f'・更新時間：{published_str}\n'
-            f'・資料涵蓋期間：{date_from} 至 {date_to}\n'
-            f'・品牌聲量：{counts.get("voice", 0)} 篇｜競品聲量：{counts.get("competitor", 0)} 篇｜平衡置入：{counts.get("execution", 0)} 筆\n\n'
-            f'前往檢視數據：{project_url}\n\n'
-            f'— BuzzMaker 博創行銷 Social Listening 平台'
+        subject, body = render_update_email(
+            tpl_cfg,
+            customer_name=user.display_name,
+            project_name=project.name,
+            published_at=published_str,
+            date_from=date_from,
+            date_to=date_to,
+            voice_count=counts.get('voice', 0),
+            competitor_count=counts.get('competitor', 0),
+            execution_count=counts.get('execution', 0),
+            project_url=project_url,
         )
         messages_to_send.append(
             mail.EmailMessage(

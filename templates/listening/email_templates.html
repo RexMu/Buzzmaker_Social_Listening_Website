@@ -1,0 +1,151 @@
+{% extends 'base.html' %}{% block title %}信件範本｜Social Listening{% endblock %}{% block content %}
+<div class="bm-heading">
+  <div>
+    <p class="bm-eyebrow">EMAIL TEMPLATES</p>
+    <h1>信件範本與寄信測試。</h1>
+    <p class="bm-subtitle">僅管理員可存取。自訂客戶更新通知信與忘記密碼重設信的主旨與內文格式，儲存後立即生效。</p>
+  </div>
+  <div class="bm-heading-right">
+    <form method="post" data-confirm="確定要將兩封信件的主旨與內文還原為系統預設範本嗎？">
+      {% csrf_token %}
+      <input type="hidden" name="mode" value="reset_defaults">
+      <button type="submit" class="bm-button">還原預設範本</button>
+    </form>
+  </div>
+</div>
+
+<section class="bm-panel bm-ai-step bm-smtp-bar">
+  <div class="bm-smtp-status-row">
+    <div>
+      <span class="bm-tag {% if smtp_configured %}bm-stat-badge-green{% else %}bm-stat-badge-red{% endif %}">
+        {% if smtp_configured %}● SMTP 寄信服務已設定{% else %}● 尚未設定 SMTP 寄信服務{% endif %}
+      </span>
+      {% if smtp_configured %}
+      <span class="bm-smtp-meta">主機：<b>{{ smtp_host }}:{{ smtp_port }}</b>（{{ smtp_mode }}） · 寄件人：<b>{{ default_from_email }}</b></span>
+      {% else %}
+      <span class="bm-smtp-meta">請先在伺服器的 <code>.env</code> 填入 <code>EMAIL_HOST</code> 等 SMTP 資訊並重啟容器，方可實際寄信。</span>
+      {% endif %}
+    </div>
+    {% if tpl_cfg.updated_at %}
+    <span class="bm-smtp-meta">上次儲存：{{ tpl_cfg.updated_at|date:'Y/m/d H:i' }}</span>
+    {% endif %}
+  </div>
+</section>
+
+<div class="bm-api-layout">
+  <form method="post" class="editor-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <section class="bm-panel bm-ai-step">
+      <div class="bm-panel-head">
+        <div>
+          <h2>1. 專案數據更新通知信</h2>
+          <p class="bm-panel-sub">管理員或員工發布新版本數據並勾選通知時，會套用此範本逐封寄給該專案客戶。</p>
+        </div>
+      </div>
+
+      <div class="form-row">
+        {{ form.update_subject.label_tag }}
+        {{ form.update_subject }}
+        {{ form.update_subject.errors }}
+      </div>
+
+      <div class="form-row">
+        {{ form.update_body.label_tag }}
+        <div class="bm-var-chips" aria-label="點擊插入更新通知信變數">
+          {% for token, desc in update_vars %}
+          <button type="button" class="bm-var-chip" data-insert-var="{{ token }}" data-insert-target="id_update_body" title="點擊插入：{{ desc }}">{{ token }}</button>
+          {% endfor %}
+        </div>
+        {{ form.update_body }}
+        <p class="helptext">點選上方變數按鈕可直接插入游標位置；保留 <code>{專案連結}</code> 讓客戶能一鍵開啟數據頁。</p>
+        {{ form.update_body.errors }}
+      </div>
+    </section>
+
+    <section class="bm-panel bm-ai-step">
+      <div class="bm-panel-head">
+        <div>
+          <h2>2. 忘記密碼重設信</h2>
+          <p class="bm-panel-sub">使用者在登入頁點擊「忘記密碼？」時，會套用此範本寄送一次性重設連結。</p>
+        </div>
+      </div>
+
+      <div class="form-row">
+        {{ form.reset_subject.label_tag }}
+        {{ form.reset_subject }}
+        {{ form.reset_subject.errors }}
+      </div>
+
+      <div class="form-row">
+        {{ form.reset_body.label_tag }}
+        <div class="bm-var-chips" aria-label="點擊插入密碼重設信變數">
+          {% for token, desc in reset_vars %}
+          <button type="button" class="bm-var-chip" data-insert-var="{{ token }}" data-insert-target="id_reset_body" title="點擊插入：{{ desc }}">{{ token }}</button>
+          {% endfor %}
+        </div>
+        {{ form.reset_body }}
+        <p class="helptext">請務必保留 <code>{重設連結}</code>，否則收件人將無法點開密碼重設網址。</p>
+        {{ form.reset_body.errors }}
+      </div>
+
+      <div class="bm-actions">
+        <button type="submit" class="bm-button bm-primary">儲存信件範本</button>
+      </div>
+    </section>
+  </form>
+
+  <aside class="bm-email-side">
+    <section class="bm-panel bm-ai-step">
+      <div class="bm-panel-head">
+        <div>
+          <h2>寄送測試信</h2>
+          <p class="bm-panel-sub">會使用「目前已儲存」的範本與示範數據寄出一封測試信，方便確認 SMTP 連線與排版效果。</p>
+        </div>
+      </div>
+      <form action="{% url 'email_templates_test' %}" method="post" class="editor-form">
+        {% csrf_token %}
+        <div class="form-row">
+          {{ test_form.template_kind.label_tag }}
+          {{ test_form.template_kind }}
+        </div>
+        <div class="form-row">
+          {{ test_form.recipient.label_tag }}
+          {{ test_form.recipient }}
+        </div>
+        <div class="bm-actions">
+          <button type="submit" class="bm-button bm-dark bm-full">立即寄送測試信</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="bm-panel">
+      <div class="bm-panel-head">
+        <div>
+          <h2>可用變數說明</h2>
+          <p class="bm-panel-sub">主旨與內文皆可使用大括號變數，寄出時會自動帶入實際值。</p>
+        </div>
+      </div>
+      <div class="bm-pricing-list">
+        <div class="bm-pricing-item">
+          <div class="bm-pricing-head"><b>專案更新通知信</b></div>
+          <ul class="bm-var-list">
+            {% for token, desc in update_vars %}
+            <li><code>{{ token }}</code><span>{{ desc }}</span></li>
+            {% endfor %}
+          </ul>
+        </div>
+        <div class="bm-pricing-item">
+          <div class="bm-pricing-head"><b>忘記密碼重設信</b></div>
+          <ul class="bm-var-list">
+            {% for token, desc in reset_vars %}
+            <li><code>{{ token }}</code><span>{{ desc }}</span></li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}

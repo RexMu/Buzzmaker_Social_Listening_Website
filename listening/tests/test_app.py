@@ -529,3 +529,79 @@ class AppTests(TestCase):
         })
         self.assertEqual(pub.status_code, 302)
         self.assertContains(self.client.get(reverse('project_data', args=[self.project.pk])), '管理員審閱後的正式摘要')
+
+    @override_settings(EMAIL_HOST='smtp.example.test', EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_email_templates_management_and_delivery(self):
+        """管理員可在後台編輯信件範本（位於 API 設定左側）、寄送測試信，並實際套用於更新通知與密碼重設信。"""
+        from django.core import mail
+
+        self.customer.email = 'client@example.test'
+        self.customer.save(update_fields=['email'])
+
+        # 非管理員不可存取
+        self.client.force_login(self.employee)
+        self.assertEqual(self.client.get(reverse('email_templates')).status_code, 403)
+
+        self.client.force_login(self.manager)
+        page = self.client.get(reverse('email_templates'))
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode('utf-8')
+        # 驗證導覽列「信件範本」排在「API 設定」左側
+        self.assertLess(html.index('>信件範本<'), html.index('>API 設定<'))
+
+        # 儲存自訂範本（含自訂大括號文字以確保不拋錯）
+        save_resp = self.client.post(reverse('email_templates'), {
+            'update_subject': '【自訂通知】{專案名稱} 截至 {結束日期}',
+            'update_body': '親愛的 {客戶名稱}，品牌聲量 {品牌篇數} 篇，連結：{專案連結}（保留字元 {未定義}）',
+            'reset_subject': '【自訂重設】請重設密碼',
+            'reset_body': '嗨 {姓名}（{帳號}），重設網址：{重設連結}',
+        })
+        self.assertEqual(save_resp.status_code, 302)
+
+        # 1) 寄送測試信
+        mail.outbox.clear()
+        test_resp = self.client.post(reverse('email_templates_test'), {
+            'template_kind': 'update',
+            'recipient': 'tester@example.test',
+        })
+        self.assertEqual(test_resp.status_code, 302)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].subject.startswith('【測試】【自訂通知】'))
+        self.assertEqual(mail.outbox[0].to, ['tester@example.test'])
+
+        # 2) 實際發布專案時套用自訂更新通知信範本
+        mail.outbox.clear()
+        version = self.publish()
+        from listening.services import send_project_update_notifications
+        res = send_project_update_notifications(self.project, version, self.manager)
+        self.assertEqual(res['status'], 'sent')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('【自訂通知】LG 測試專案', mail.outbox[0].subject)
+        self.assertIn('親愛的', mail.outbox[0].body)
+        self.assertIn('（保留字元 {未定義}）', mail.outbox[0].body)
+
+        # 3) 忘記密碼時套用自訂密碼重設信範本
+        mail.outbox.clear()
+        self.client.logout()
+        reset_resp = self.client.post(reverse('password_reset'), {'email': self.customer.email})
+        self.assertEqual(reset_resp.status_code, 302)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].subject, '【自訂重設】請重設密碼')
+        self.assertIn(self.customer.username, mail.outbox[0].body)
+        self.assertIn('/accounts/reset/', mail.outbox[0].body)
+
+        # 4) 還原預設範本
+        self.client.force_login(self.manager)
+        restore_resp = self.client.post(reverse('email_templates'), {'mode': 'reset_defaults'})
+        self.assertEqual(restore_resp.status_code, 302)
+        from listening.models import EmailTemplateSettings
+        tpl = EmailTemplateSettings.get_solo()
+        self.assertIn('【BuzzMaker 輿情更新】', tpl.update_subject)
+        self.assertEqual(tpl.reset_subject, 'Social Listening 密碼重設')
+
+    def test_login_page_has_mobile_brand_block_for_compact_mobile_view(self):
+        """登入頁保留桌機品牌圖並提供手機版精簡頂部標頭。"""
+        resp = self.client.get(reverse('login'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'bm-login-mobile-brand')
+        self.assertContains(resp, 'bm-official-logo')

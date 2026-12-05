@@ -45,6 +45,13 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as p:
     page.goto('http://127.0.0.1:2004/accounts/login/')
     assert page.locator('.bm-official-logo').first.evaluate('(img) => img.complete && img.naturalWidth === 834')
     page.screenshot(path=str(output / 'login.png'), full_page=True)
+    # 驗證手機版登入頁隱藏純裝飾區塊與折線圖、聚焦帳密輸入且無水平溢出
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.wait_for_timeout(120)
+    assert not page.locator('.bm-login-art').is_visible()
+    assert page.locator('#id_username').is_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.set_viewport_size({'width': 1280, 'height': 900})
     sign_in(employee)
     assert page.get_by_text(other.name, exact=True).count() == 0
     page.get_by_role('link', name='上傳更新', exact=True).click()
@@ -71,6 +78,11 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as p:
         page.set_viewport_size({'width': width, 'height': 900})
         page.wait_for_timeout(150)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Overflow at {width}px'
+    # 驗證手機版點擊說明氣泡會以頂層浮動層完整顯示，不被其他卡片遮擋
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.locator('.bm-tip-btn').first.click()
+    assert page.locator('#bm-floating-tip').is_visible()
+    assert page.locator('#bm-floating-tip').evaluate('(el) => parseInt(getComputedStyle(el).zIndex, 10) >= 9999')
     page.screenshot(path=str(output / 'mobile.png'), full_page=True)
     page.set_viewport_size({'width': 1280, 'height': 900})
     sign_out()

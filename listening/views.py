@@ -40,11 +40,23 @@ from .ai_service import (
     unpublish_project_ai_analysis,
 )
 from .demo import create_demo_project
+from .email_templates import (
+    DEFAULT_RESET_BODY,
+    DEFAULT_RESET_SUBJECT,
+    DEFAULT_UPDATE_BODY,
+    DEFAULT_UPDATE_SUBJECT,
+    RESET_TEMPLATE_VARIABLES,
+    UPDATE_TEMPLATE_VARIABLES,
+    send_template_test_email,
+)
 from .excel import ExcelError, HEADERS
 from .forms import (
     AISettingsForm,
     AccountForm,
+    ConfiguredPasswordResetForm,
     CustomerAccountForm,
+    EmailTemplateSettingsForm,
+    EmailTestForm,
     FilterForm,
     ProjectAIAnalyzeForm,
     ProjectAIPublishForm,
@@ -52,7 +64,7 @@ from .forms import (
     ReviewForm,
     UploadForm,
 )
-from .models import AISettings, AuditEvent, ImportVersion, LoginAttempt, Project, ProjectAIAnalysis, User
+from .models import AISettings, AuditEvent, EmailTemplateSettings, ImportVersion, LoginAttempt, Project, ProjectAIAnalysis, User
 from .services import publish_import, require_writer, restore_version, send_project_update_notifications, stage_import
 
 logger = logging.getLogger(__name__)
@@ -111,6 +123,7 @@ def login_view(request):
     })
 
 class ConfiguredPasswordResetView(PasswordResetView):
+    form_class = ConfiguredPasswordResetForm
     template_name = 'registration/password_reset_form.html'
     email_template_name = 'registration/password_reset_email.txt'
     subject_template_name = 'registration/password_reset_subject.txt'
@@ -658,6 +671,9 @@ AUDIT_ACTION_LABELS = {
     'update_email_sent': '寄送客戶更新通知信',
     'update_email_skipped': '略過客戶更新通知信',
     'update_email_failed': '客戶更新通知信寄送失敗',
+    'email_templates_saved': '更新全站信件範本',
+    'email_template_test_sent': '寄送測試信成功',
+    'email_template_test_failed': '寄送測試信失敗',
     'ai_settings_saved': '更新全站 AI API 設定',
     'ai_analysis_generated': '產生專案 AI 分析草稿',
     'ai_analysis_published': '發布 AI 分析至前台',
@@ -727,6 +743,16 @@ def format_audit_event(event, user_map, project_map):
         parts.append(f'尚未設定 SMTP（原定通知 {d.get("total", 0)} 位客戶）')
     elif action == 'update_email_failed':
         parts.append(f'寄送失敗（原定通知 {d.get("total", 0)} 位客戶）')
+    elif action == 'email_templates_saved':
+        parts.append('還原為系統預設範本' if d.get('reset_default') else '已更新通知信與密碼重設信範本')
+    elif action == 'email_template_test_sent':
+        tpl_label = '忘記密碼重設信' if d.get('template') == 'reset' else '專案數據更新通知信'
+        parts.append(f'範本：{tpl_label} · 收件人：{d.get("to", "")}')
+    elif action == 'email_template_test_failed':
+        tpl_label = '忘記密碼重設信' if d.get('template') == 'reset' else '專案數據更新通知信'
+        parts.append(f'範本：{tpl_label} · 收件人：{d.get("to", "")}')
+        if d.get('error'):
+            parts.append(f'原因：{d["error"]}')
     elif action == 'ai_settings_saved':
         parts.append('狀態：啟用' if d.get('enabled') else '狀態：停用')
         if d.get('provider'):
@@ -771,6 +797,69 @@ def audit(request):
     project_map = dict(Project.objects.filter(pk__in=project_ids).values_list('pk', 'name')) if project_ids else {}
     entries = [format_audit_event(ev, user_map, project_map) for ev in page.object_list]
     return render(request, 'listening/audit.html', {'page_group': 'audit', 'page': page, 'entries': entries})
+
+
+@manager_required
+def email_templates(request):
+    """管理員後台信件範本設定頁：自訂客戶更新通知信與忘記密碼重設信，並提供測試寄信。"""
+    tpl_cfg = EmailTemplateSettings.get_solo()
+    if request.method == 'POST' and request.POST.get('mode') == 'reset_defaults':
+        tpl_cfg.update_subject = DEFAULT_UPDATE_SUBJECT
+        tpl_cfg.update_body = DEFAULT_UPDATE_BODY
+        tpl_cfg.reset_subject = DEFAULT_RESET_SUBJECT
+        tpl_cfg.reset_body = DEFAULT_RESET_BODY
+        tpl_cfg.updated_by = request.user
+        tpl_cfg.save()
+        AuditEvent.objects.create(actor=request.user, action='email_templates_saved', details={'reset_default': True})
+        messages.success(request, '已將所有信件範本還原為系統預設格式。')
+        return redirect('email_templates')
+
+    form = EmailTemplateSettingsForm(request.POST or None, instance=tpl_cfg)
+    if request.method == 'POST' and form.is_valid():
+        saved = form.save(commit=False)
+        saved.updated_by = request.user
+        saved.save()
+        AuditEvent.objects.create(actor=request.user, action='email_templates_saved', details={'reset_default': False})
+        messages.success(request, '信件範本已儲存，下次寄送通知信與密碼重設信將立即套用。')
+        return redirect('email_templates')
+
+    test_form = EmailTestForm(initial={'recipient': request.user.email or ''})
+    smtp_mode = 'SSL' if settings.EMAIL_USE_SSL else ('TLS' if settings.EMAIL_USE_TLS else '無加密')
+    return render(request, 'listening/email_templates.html', {
+        'page_group': 'email_templates',
+        'form': form,
+        'test_form': test_form,
+        'tpl_cfg': tpl_cfg,
+        'smtp_configured': bool(settings.EMAIL_HOST),
+        'smtp_host': settings.EMAIL_HOST,
+        'smtp_port': settings.EMAIL_PORT,
+        'smtp_mode': smtp_mode,
+        'default_from_email': settings.DEFAULT_FROM_EMAIL,
+        'update_vars': UPDATE_TEMPLATE_VARIABLES,
+        'reset_vars': RESET_TEMPLATE_VARIABLES,
+    })
+
+
+@manager_required
+@require_POST
+def email_templates_test(request):
+    """使用目前儲存的信件範本寄送測試信，驗證 SMTP 連線與排版。"""
+    tpl_cfg = EmailTemplateSettings.get_solo()
+    form = EmailTestForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, '請輸入有效的測試收件信箱。')
+        return redirect('email_templates')
+    res = send_template_test_email(
+        tpl_cfg,
+        form.cleaned_data['template_kind'],
+        form.cleaned_data['recipient'],
+        request.user,
+    )
+    if res['status'] == 'sent':
+        messages.success(request, f"測試信（{res['kind_label']}）已成功寄送至 {res['to']}，請至信箱查收。")
+    else:
+        messages.error(request, f"測試信寄送失敗：{res['error']}")
+    return redirect('email_templates')
 
 
 @manager_required

@@ -197,3 +197,33 @@ class ProjectAIAnalysis(models.Model):
     published_period = models.CharField(max_length=12, choices=Period.choices, default=Period.MONTH)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+
+class EmailTemplateSettings(models.Model):
+    """全站信件範本設定（單筆設定，供管理員於後台隨時自訂通知信與密碼重設信格式）。"""
+    update_subject = models.CharField('專案更新通知信主旨', max_length=200, blank=True, default='')
+    update_body = models.TextField('專案更新通知信內文', blank=True, default='')
+    reset_subject = models.CharField('忘記密碼重設信主旨', max_length=200, blank=True, default='')
+    reset_body = models.TextField('忘記密碼重設信內文', blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    @classmethod
+    def get_solo(cls):
+        from .email_templates import (
+            DEFAULT_RESET_BODY,
+            DEFAULT_RESET_SUBJECT,
+            DEFAULT_UPDATE_BODY,
+            DEFAULT_UPDATE_SUBJECT,
+        )
+        obj, _ = cls.objects.get_or_create(
+            pk=1,
+            defaults={
+                'update_subject': DEFAULT_UPDATE_SUBJECT,
+                'update_body': DEFAULT_UPDATE_BODY,
+                'reset_subject': DEFAULT_RESET_SUBJECT,
+                'reset_body': DEFAULT_RESET_BODY,
+            },
+        )
+        return obj
+

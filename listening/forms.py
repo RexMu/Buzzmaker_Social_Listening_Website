@@ -1,9 +1,13 @@
 from django import forms
 from django.conf import settings
 from django.contrib.auth import password_validation
+from django.contrib.auth.forms import PasswordResetForm
+from django.core.mail import EmailMultiAlternatives
 from django.db.models import Q
+from django.urls import reverse
+from .email_templates import render_reset_email
 from .excel import STANDARD_RATINGS
-from .models import AISettings, Project, ProjectAIAnalysis, SentimentAlias, User
+from .models import AISettings, EmailTemplateSettings, Project, ProjectAIAnalysis, SentimentAlias, User
 
 
 class StyledForm:
@@ -195,6 +199,58 @@ class ProjectAIAnalyzeForm(StyledForm, forms.Form):
 class ProjectAIPublishForm(StyledForm, forms.Form):
     summary = forms.CharField(label='本期資料摘要（可自由微調潤飾）', widget=forms.Textarea(attrs={'rows': 6}))
     alerts = forms.CharField(label='可能提醒與風險預警（可自由微調潤飾）', required=False, widget=forms.Textarea(attrs={'rows': 5}))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.style_fields()
+
+
+class ConfiguredPasswordResetForm(PasswordResetForm):
+    """使用後台「信件範本」設定的主旨與內文寄出忘記密碼重設信。"""
+    def send_mail(self, subject_template_name, email_template_name, context, from_email, to_email, html_email_template_name=None):
+        user = context.get('user')
+        reset_path = reverse('password_reset_confirm', kwargs={'uidb64': context['uid'], 'token': context['token']})
+        reset_url = f"{context['protocol']}://{context['domain']}{reset_path}"
+        tpl_cfg = EmailTemplateSettings.get_solo()
+        subject, body = render_reset_email(
+            tpl_cfg,
+            display_name=user.display_name if user else '',
+            username=user.username if user else '',
+            reset_url=reset_url,
+        )
+        email_message = EmailMultiAlternatives(subject, body, from_email, [to_email])
+        email_message.send()
+
+
+class EmailTemplateSettingsForm(StyledForm, forms.ModelForm):
+    """管理員後台自訂信件範本表單。"""
+    class Meta:
+        model = EmailTemplateSettings
+        fields = ['update_subject', 'update_body', 'reset_subject', 'reset_body']
+        widgets = {
+            'update_subject': forms.TextInput(attrs={'placeholder': '例如：【BuzzMaker 輿情更新】{專案名稱} 數據已更新（截至 {結束日期}）'}),
+            'update_body': forms.Textarea(attrs={'rows': 10}),
+            'reset_subject': forms.TextInput(attrs={'placeholder': '例如：Social Listening 密碼重設'}),
+            'reset_body': forms.Textarea(attrs={'rows': 8}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['update_subject'].required = True
+        self.fields['update_body'].required = True
+        self.fields['reset_subject'].required = True
+        self.fields['reset_body'].required = True
+        self.style_fields()
+
+
+class EmailTestForm(StyledForm, forms.Form):
+    """後台寄送測試信表單。"""
+    template_kind = forms.ChoiceField(
+        label='測試範本',
+        choices=[('update', '專案數據更新通知信'), ('reset', '忘記密碼重設信')],
+        initial='update',
+    )
+    recipient = forms.EmailField(label='測試收件信箱', widget=forms.EmailInput(attrs={'placeholder': 'name@yourcompany.com'}))
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

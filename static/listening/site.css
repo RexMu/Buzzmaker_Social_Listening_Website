@@ -429,6 +429,19 @@ button, input, select { font: inherit; }
 #app .bm-login-v2 .bm-login-form input:focus { background: #fff; border-color: #c90b18; }
 #app .bm-login-v2 .bm-password { border-radius: 8px; background: #faf8f3; }
 .bm-login-lock { font-size: 12px; color: #67625c; }
+.bm-login-mobile-brand { display: none; }
+.bm-mobile-logo { width: 118px; height: auto; display: block; }
+.bm-mobile-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #c90b18;
+  background: #fdf2f2;
+  border: 1px solid rgba(201, 11, 24, 0.2);
+  padding: 4px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 #app .bm-login-v2 .bm-login-footer {
   display: flex;
   justify-content: space-between;
@@ -609,6 +622,88 @@ button, input, select { font: inherit; }
 .bm-tip-wrap:hover .bm-tip-pop,
 .bm-tip-wrap:focus-within .bm-tip-pop,
 .bm-tip-wrap.is-open .bm-tip-pop { display: block; }
+.bm-js .bm-tip-pop { display: none !important; }
+.bm-floating-tip {
+  position: fixed;
+  z-index: 9999;
+  width: 276px;
+  max-width: calc(100vw - 24px);
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: #242220;
+  color: #faf8f3;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-line;
+  text-align: left;
+  box-shadow: 0 16px 38px rgba(24, 22, 20, 0.34);
+  box-sizing: border-box;
+}
+.bm-floating-tip[hidden] { display: none !important; }
+
+/* 信件範本設定頁樣式 */
+.bm-smtp-bar { padding: 14px 20px !important; }
+.bm-smtp-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+.bm-smtp-status-row > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bm-smtp-meta { font-size: 12.5px; color: #67625c; overflow-wrap: anywhere; }
+.bm-var-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.bm-var-chip {
+  border: 1px solid #dcd6cc;
+  background: #faf8f3;
+  color: #292724;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.bm-var-chip:hover {
+  border-color: #c90b18;
+  background: #fdf2f2;
+  color: #970815;
+}
+.bm-var-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+}
+.bm-var-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+.bm-var-list code {
+  background: #fffefb;
+  border: 1px solid #e4dfd6;
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: #970815;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.bm-var-list span { color: #57524c; text-align: right; }
 
 /* 總覽頁 AI 輿情摘要卡片 */
 .bm-ai-card { margin-bottom: 22px; border-left: 3.5px solid #c90b18 !important; }
@@ -752,6 +847,19 @@ button, input, select { font: inherit; }
   #app .bm-dates { flex-wrap: wrap; }
   .bm-dates label { flex-wrap: wrap; }
   .bm-sample-cards { grid-template-columns: 1fr; }
+  /* 手機版登入頁隱藏純裝飾區塊與折線圖，直接聚焦帳密輸入 */
+  #app .bm-login-art.bm-login-dark { display: none; }
+  #app .bm-login.bm-login-v2 { min-height: 0; max-width: 440px; }
+  #app .bm-login-v2 .bm-login-form { padding: 28px 24px 22px; }
+  .bm-login-mobile-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 20px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #ebe6dc;
+  }
 }
 @media (max-width: 680px) {
   #app .bm-project-grid { grid-template-columns: 1fr; }
@@ -783,7 +891,7 @@ button, input, select { font: inherit; }
 @media (max-width: 360px) {
   #app .bm-stats { grid-template-columns: 1fr; }
   .bm-quick-ranges { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
-  #app .bm-login-art.bm-login-dark, #app .bm-login-v2 .bm-login-form { padding: 24px 18px; }
+  #app .bm-login-art.bm-login-dark, #app .bm-login-v2 .bm-login-form { padding: 22px 16px 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }

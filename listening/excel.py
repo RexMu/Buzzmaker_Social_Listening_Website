@@ -133,11 +133,29 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
         def value(row, cols, name):
             return row[cols[name]].value if name in cols else None
 
+        def cell_url(cell):
+            """從儲存格優先抽取超連結目標，其次為純文字網址或內文夾帶的網址（僅接受合法 http/https）。"""
+            candidates = []
+            if cell.hyperlink and cell.hyperlink.target:
+                candidates.append(text(cell.hyperlink.target))
+            raw_text = text(cell.value)
+            if raw_text:
+                candidates.append(raw_text)
+                match = re.search(r'https?://[^\s<>"\'）】」』]+', raw_text)
+                if match:
+                    candidates.append(match.group(0))
+            for candidate in candidates:
+                if canonical_url(candidate):
+                    return candidate
+            return ''
+
         def link(row, cols):
-            explicit = text(value(row, cols, '原文連結') or value(row, cols, '網址'))
-            cell = row[cols['標題']]
-            raw = explicit or (cell.hyperlink.target if cell.hyperlink else '')
-            return raw if canonical_url(raw) else ''
+            for col_name in ('原文連結', '網址', '標題'):
+                if col_name in cols:
+                    found_url = cell_url(row[cols[col_name]])
+                    if found_url:
+                        return found_url
+            return ''
 
         def checked(row, cols):
             title = text(value(row, cols, '標題'))

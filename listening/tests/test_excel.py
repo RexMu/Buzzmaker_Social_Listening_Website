@@ -102,3 +102,23 @@ class ExcelParsingTests(unittest.TestCase):
         key_a = next(r['key'] for r in self.parse(raw_a)[0] if r['kind'] == 'execution')
         key_b = next(r['key'] for r in self.parse(raw_b)[0] if r['kind'] == 'execution')
         self.assertEqual(key_a, key_b)
+
+    def test_hyperlink_attached_to_display_text_in_url_column_is_extracted(self):
+        """當「原文連結」欄儲存格顯示文字為文章標題並附加超連結時，應正確擷取底層超連結網址。"""
+        def add_text_hyperlink(w):
+            voice = w['LG聲量']
+            voice['J1'] = '原文連結'
+            voice['J2'] = '想請問各位有裝過LG一對二冷氣嗎'
+            voice['J2'].hyperlink = 'https://www.ptt.cc/bbs/E-appliance/M.1700000001.A.001.html'
+            # 移除標題欄超連結，確保網址確實來自「原文連結」欄的超連結目標
+            voice['D2'].hyperlink = None
+
+            content = w['LG內文一覽']
+            content['F1'] = '原文連結'
+            content['F2'] = '原文看這裡：https://www.ptt.cc/bbs/E-appliance/M.1700000001.A.001.html'
+            content['C2'].hyperlink = None
+
+        records, _ = self.parse(mutate_workbook(workbook_bytes(), add_text_hyperlink))
+        voice = next(r['payload'] for r in records if r['kind'] == 'voice')
+        self.assertEqual(voice['url'], 'https://www.ptt.cc/bbs/E-appliance/M.1700000001.A.001.html')
+        self.assertEqual(voice['body'], '洗衣機使用心得')
