@@ -1,5 +1,6 @@
 import io
 import unittest
+from datetime import date, timedelta
 from listening.excel import ExcelError, parse_workbook, canonical_url
 from .factories import workbook_bytes, mutate_workbook
 
@@ -73,13 +74,15 @@ class ExcelParsingTests(unittest.TestCase):
         self.assertEqual(records[0]['payload']['url'], '')
 
     def test_whitespace_integer_and_extended_datetime_formats(self):
+        ref = date(2026, 12, 5)
         def edit(w):
             w['LG聲量']['A2'].value = '2026/12/01 14:30:00'
             w['LG聲量']['E2'].value = '   '
+            w['競品聲量']['A2'].value = '2026-12-01'
             w['平衡置入']['E2'].value = '2026-12-02 09:15'
             # 模擬超過第 80 欄的空白格式儲存格
             w['LG聲量'].cell(row=1, column=120).value = None
-        records, _ = self.parse(mutate_workbook(workbook_bytes(), edit))
+        records, _ = self.parse(mutate_workbook(workbook_bytes(base_date=date(2026, 12, 1)), edit), reference_date=ref)
         voice = next(r['payload'] for r in records if r['kind'] == 'voice')
         execution = next(r['payload'] for r in records if r['kind'] == 'execution')
         self.assertEqual(voice['date'], '2026-12-01')
@@ -144,3 +147,42 @@ class ExcelParsingTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ExcelError, '聲量.*缺少欄位.*複合'):
             self.parse(mutate_workbook(workbook_bytes(), edit))
+
+    def test_date_bounds_allow_plus_one_day_and_reject_future_or_pre_2010(self):
+        """允許今日 + 1 天；超過今日 + 1 天或早於 2010-01-01 皆直接阻擋並一次彙整所有異常列。"""
+        ref = date(2026, 12, 5)
+        # 今日 + 1 天應可順利通過
+        raw_ok = mutate_workbook(
+            workbook_bytes(base_date=date(2026, 12, 4)),
+            lambda w: setattr(w['LG聲量']['A2'], 'value', '2026-12-06'),
+        )
+        records, review = self.parse(raw_ok, reference_date=ref)
+        self.assertEqual(next(r['payload']['date'] for r in records if r['kind'] == 'voice'), '2026-12-06')
+        self.assertEqual(review['date_warnings'], [])
+
+        # 同時包含未來日期（2027-12-05、2026-12-07）與早於 2010-01-01（2009-12-31），應一次彙整 3 筆回報
+        def inject_bad_dates(w):
+            w['LG聲量']['A2'].value = '2027/12/05'
+            w['競品聲量']['A2'].value = '2009-12-31'
+            w['平衡置入']['E2'].value = '2026-12-07'
+        raw_bad = mutate_workbook(workbook_bytes(base_date=date(2026, 12, 4)), inject_bad_dates)
+        with self.assertRaises(ExcelError) as ctx:
+            self.parse(raw_bad, reference_date=ref)
+        msg = str(ctx.exception)
+        self.assertIn('3 筆異常日期', msg)
+        self.assertIn('2027-12-05', msg)
+        self.assertIn('2009-12-31', msg)
+        self.assertIn('2026-12-07', msg)
+
+    def test_stale_dates_older_than_two_years_produce_preview_date_warnings(self):
+        """早於今日超過 2 年或與同檔最新日期相距超過 2 年之日期應放行並產生偏舊預覽提醒。"""
+        ref = date(2026, 12, 5)
+        raw_stale = mutate_workbook(
+            workbook_bytes(base_date=date(2026, 12, 4)),
+            lambda w: setattr(w['LG聲量']['A2'], 'value', '2024-05-01'),
+        )
+        _, review = self.parse(raw_stale, reference_date=ref)
+        self.assertEqual(review['date_warning_total'], 1)
+        self.assertEqual(len(review['date_warnings']), 1)
+        self.assertIn('2024-05-01', review['date_warnings'][0])
+        self.assertIn('第 2 列', review['date_warnings'][0])

@@ -43,6 +43,9 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 STORAGES = {'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'}, 'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'}}
 MEDIA_ROOT = Path(os.getenv('MEDIA_ROOT', BASE_DIR / 'private-media'))
 # 私有上傳檔不建立公開 URL 對應；所有檔案下載皆於 views.py 進行權限驗證。
+BACKUP_ROOT = Path(os.getenv('BACKUP_ROOT', BASE_DIR / 'private-backups'))
+BACKUP_RETENTION_DAYS = max(1, int(os.getenv('BACKUP_RETENTION_DAYS', '5')))
+MAX_BACKUP_UPLOAD_BYTES = int(os.getenv('MAX_BACKUP_UPLOAD_MB', '200')) * 1024 * 1024
 FILE_UPLOAD_PERMISSIONS = 0o600
 FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o700
 MAX_EXCEL_BYTES = int(os.getenv('MAX_EXCEL_MB', '20')) * 1024 * 1024

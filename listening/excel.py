@@ -4,13 +4,18 @@ import json
 import re
 import zipfile
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
 
 STANDARD_RATINGS = ('正評', '負評', '複合', '一般')
 PLATFORMS = {'threads': 'Threads', 'ptt': 'PTT', 'facebook': 'Facebook', 'mobile01': 'Mobile01', 'dcard': 'Dcard'}
+MIN_VALID_DATE = date(2010, 1, 1)
+MAX_FUTURE_DAYS = 1
+STALE_WARNING_DAYS = 730
+MAX_REPORTED_DATE_ERRORS = 10
+MAX_REPORTED_DATE_WARNINGS = 10
 HEADERS = {
     'voice': ('開題日期', '網站', '版面', '標題', '回應總數', '正評', '負評', '複合', '一般'),
     'content': ('網站', '版面', '標題', '內文', '評價'),
@@ -57,6 +62,7 @@ def canonical_url(raw):
         return ''
 
 def parse_date(value, epoch):
+    """解析儲存格為 ISO 日期字串（YYYY-MM-DD）；僅檢查格式，合理日期範圍由 parse_workbook 統一彙整檢核。"""
     if isinstance(value, datetime):
         return value.date().isoformat()
     if isinstance(value, date):
@@ -65,7 +71,7 @@ def parse_date(value, epoch):
         try:
             parsed = from_excel(value, epoch)
             parsed_date = parsed.date() if isinstance(parsed, datetime) else parsed
-            if 1990 <= parsed_date.year <= 2100:
+            if isinstance(parsed_date, date):
                 return parsed_date.isoformat()
         except (ValueError, OverflowError, AttributeError):
             pass
@@ -88,8 +94,10 @@ def integer(value):
         raise ExcelError('數量超出可接受範圍。')
     return number
 
-def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=50000):
+def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=50000, reference_date=None):
     aliases = aliases or {}
+    today = reference_date or date.today()
+    max_allowed_date = today + timedelta(days=MAX_FUTURE_DAYS)
     file.seek(0, 2)
     if file.tell() > max_bytes:
         raise ExcelError(f'檔案超過 {max_bytes // (1024 * 1024)} MB。')
@@ -224,6 +232,7 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
 
         records, unknown, duplicates = [], Counter(), Counter()
         seen_ids = set()
+        date_errors, row_dates = [], []
         for kind in ('voice', 'competitor', 'execution'):
             if kind not in prepared:
                 continue
@@ -235,6 +244,13 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
                 try:
                     item = checked(row, cols)
                     item['date'] = parse_date(value(row, cols, '日期' if kind == 'execution' else '開題日期'), book.epoch)
+                    parsed_row_date = date.fromisoformat(item['date'])
+                    if parsed_row_date > max_allowed_date:
+                        date_errors.append((found[kind], row[0].row, item['date'], '為未來日期'))
+                    elif parsed_row_date < MIN_VALID_DATE:
+                        date_errors.append((found[kind], row[0].row, item['date'], f'早於 {MIN_VALID_DATE.isoformat()}'))
+                    else:
+                        row_dates.append((found[kind], row[0].row, parsed_row_date))
                     if kind == 'voice':
                         matches = by_url.get(canonical_url(item['url']), []) if item['url'] else []
                         if not matches:
@@ -279,12 +295,40 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
                     records.append({'kind': kind, 'key': key, 'payload': item})
                 except ExcelError as exc:
                     raise ExcelError(f'「{found[kind]}」第 {row[0].row} 列：{exc}') from exc
+        if date_errors:
+            sample = '、'.join(
+                f'「{sheet_name}」第 {row_num} 列（{iso_date}，{reason}）'
+                for sheet_name, row_num, iso_date, reason in date_errors[:MAX_REPORTED_DATE_ERRORS]
+            )
+            more = f'……等共 {len(date_errors)} 筆' if len(date_errors) > MAX_REPORTED_DATE_ERRORS else ''
+            raise ExcelError(
+                f'偵測到 {len(date_errors)} 筆異常日期（允許範圍：{MIN_VALID_DATE.isoformat()} 至 {max_allowed_date.isoformat()}）：'
+                f'{sample}{more}。請修正 Excel 後重新上傳。'
+            )
         if len(unknown) > 100:
             raise ExcelError('未識別評價類別過多，請先整理評價欄。')
+        # 偵測早於今日超過 2 年，或與同檔最新日期相距超過 2 年之偏舊日期（放行進入預覽頁並展開警示）
+        latest_record_date = max((d for _, _, d in row_dates), default=None)
+        stale_cutoff_today = today - timedelta(days=STALE_WARNING_DAYS)
+        stale_cutoff_latest = (latest_record_date - timedelta(days=STALE_WARNING_DAYS)) if latest_record_date else None
+        stale_items = []
+        for sheet_name, row_num, parsed_row_date in row_dates:
+            reasons = []
+            if parsed_row_date < stale_cutoff_today:
+                reasons.append('早於今日超過 2 年')
+            if stale_cutoff_latest and parsed_row_date < stale_cutoff_latest:
+                reasons.append(f'距同檔最新日期（{latest_record_date.isoformat()}）超過 2 年')
+            if reasons:
+                stale_items.append(f'「{sheet_name}」第 {row_num} 列（{parsed_row_date.isoformat()}，{"、".join(reasons)}）')
+        date_warnings = stale_items[:MAX_REPORTED_DATE_WARNINGS]
+        if stale_items:
+            warnings.append(f'偵測到 {len(stale_items)} 筆偏舊日期（早於今日或與同檔最新日期相距超過 2 年），請於預覽頁確認年份是否誤植。')
         review = [{'source': label, 'count': count, 'suggestions': [s for s in STANDARD_RATINGS if len(label) == len(s) == 2 and label[0] == s[0] and label[1] != s[1]]} for label, count in sorted(unknown.items())]
         return records, {
             'ratings': review,
             'warnings': warnings[:100],
+            'date_warnings': date_warnings,
+            'date_warning_total': len(stale_items),
             'sheets': found,
             'skipped_optional': skipped_optional,
             'counts': dict(Counter(r['kind'] for r in records)),

@@ -1,0 +1,121 @@
+{% extends 'base.html' %}{% load humanize %}{% block content %}
+<div class="bm-heading">
+  <div>
+    <p class="bm-eyebrow">SYSTEM BACKUP &amp; RESTORE</p>
+    <h1>系統備份與線上還原。</h1>
+    <p class="bm-subtitle">每日台灣時間凌晨 03:00 自動備份資料庫與所有上傳檔案／截圖，系統自動保留最近 {{ retention_days }} 天之每日備份，並支援免指令線上還原。</p>
+  </div>
+  <div class="bm-heading-right">
+    <form method="post" action="{% url 'backup_create' %}">
+      {% csrf_token %}
+      <button type="submit" class="bm-button bm-primary">立即建立完整備份</button>
+    </form>
+  </div>
+</div>
+
+<div class="notice">
+  <strong>跨機還原提醒：</strong>每份 <code>.zip</code> 備份皆含完整資料庫快照、原始 Excel 與所有單篇截圖。若要移轉至新主機還原，只要 <code>.env</code> 內的 <code>DJANGO_SECRET_KEY</code> 相同即可連同加密的 AI API Key 一併無縫還原；若使用新的 <code>DJANGO_SECRET_KEY</code>，所有專案、帳號與數據皆正常還原，僅需至「API 設定」重新填寫 AI API Key。
+</div>
+
+<section class="bm-panel">
+  <div class="bm-panel-head">
+    <div>
+      <h2>伺服器備份清單</h2>
+      <p class="bm-panel-sub">點擊「下載」可將備份存至本機或雲端做異地保存；點擊「選取還原」可快速帶入下方還原區。</p>
+    </div>
+    <span class="bm-panel-meta">自動保留 {{ retention_days }} 天</span>
+  </div>
+  <div class="bm-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>建立時間</th>
+          <th>類型</th>
+          <th>備份檔名</th>
+          <th>內容摘要</th>
+          <th class="bm-num">大小</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in backups %}
+          <tr>
+            <td class="bm-nowrap">{{ item.created_at|date:'Y/m/d H:i:s' }}</td>
+            <td><span class="bm-tag {% if item.kind == 'auto' %}bm-tag-green{% elif item.kind == 'pre-restore' %}bm-tag-red{% endif %}">{{ item.kind_label }}</span></td>
+            <td class="bm-date">{{ item.filename }}</td>
+            <td class="bm-date">{{ item.projects }} 專案 · {{ item.versions }} 版本 · {{ item.records|intcomma }} 筆紀錄 · {{ item.media_files }} 附件</td>
+            <td class="bm-num bm-nowrap">{{ item.size_bytes|filesizeformat }}</td>
+            <td>
+              <div class="row-actions">
+                <a href="{% url 'backup_download' item.filename %}">下載備份</a>
+                <button type="button" data-pick-backup="{{ item.filename }}">選取還原</button>
+                <form method="post" action="{% url 'backup_delete' item.filename %}" data-confirm="確認永久刪除此備份檔（{{ item.filename }}）？">
+                  {% csrf_token %}
+                  <button type="submit">刪除</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="6" class="bm-empty">目前尚無伺服器端備份檔，請點擊右上角「立即建立完整備份」或等待每日凌晨自動執行。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="bm-backup-grid">
+  <section class="bm-panel" id="server-restore-panel">
+    <div class="bm-panel-head">
+      <div>
+        <h2>從伺服器備份一鍵還原</h2>
+        <p class="bm-panel-sub">直接選取上方近 {{ retention_days }} 天自動備份或手動備份還原，無須下載再上傳。</p>
+      </div>
+    </div>
+    <form method="post" action="{% url 'backup_restore_server' %}" class="editor-form" data-confirm="此操作會以所選備份取代目前系統所有資料與檔案（系統會先自動建立還原前快照）。確定執行？">
+      {% csrf_token %}
+      {{ server_form.non_field_errors }}
+      <div class="form-row">
+        <label for="id_server_backup_filename">選擇伺服器端備份檔</label>
+        <select id="id_server_backup_filename" name="filename" class="field-input" required>
+          <option value="">請選擇欲還原的備份檔</option>
+          {% for item in backups %}
+            <option value="{{ item.filename }}" {% if selected_filename == item.filename %}selected{% endif %}>{{ item.created_at|date:'Y/m/d H:i' }} · {{ item.kind_label }}（{{ item.filename }}）</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% for field in server_form %}
+        <div class="form-row">
+          {{ field.label_tag }}{{ field }}
+          {{ field.errors }}
+        </div>
+      {% endfor %}
+      <div class="bm-actions">
+        <button type="submit" class="bm-button bm-primary">驗證密碼並執行還原</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="bm-panel" id="upload-restore-panel">
+    <div class="bm-panel-head">
+      <div>
+        <h2>從電腦上傳備份檔還原</h2>
+        <p class="bm-panel-sub">上傳先前下載保存的 <code>.zip</code> 完整備份檔直接線上匯入（上限 {{ max_upload_mb }} MB）。</p>
+      </div>
+    </div>
+    <form method="post" action="{% url 'backup_restore_upload' %}" enctype="multipart/form-data" class="editor-form" data-confirm="此操作會以上傳的備份檔取代目前系統所有資料與檔案（系統會先自動建立還原前快照）。確定執行？">
+      {% csrf_token %}
+      {{ upload_form.non_field_errors }}
+      {% for field in upload_form %}
+        <div class="form-row">
+          {{ field.label_tag }}{{ field }}
+          {{ field.errors }}
+        </div>
+      {% endfor %}
+      <div class="bm-actions">
+        <button type="submit" class="bm-button bm-dark">上傳並執行線上還原</button>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

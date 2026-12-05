@@ -23,7 +23,12 @@ class ProjectQuerySet(models.QuerySet):
     def visible_to(self, user):
         if not user.is_authenticated or not user.is_active:
             return self.none()
-        return self.all() if user.is_manager else self.filter(members=user, active=True).distinct()
+        if user.is_manager:
+            return self.all()
+        if user.role == User.Role.EMPLOYEE:
+            # 授權員工可檢視啟用與封存專案（封存專案由 can_write 鎖定為唯讀）
+            return self.filter(members=user).distinct()
+        return self.filter(members=user, active=True).distinct()
 
 class Project(models.Model):
     name = models.CharField('專案名稱', max_length=160)
@@ -58,7 +63,10 @@ class Project(models.Model):
         return text[:2]
 
     def can_write(self, user):
-        return user.is_active and (user.is_manager or (user.role == User.Role.EMPLOYEE and self.active and self.members.filter(pk=user.pk).exists()))
+        # 封存（停用）專案連同管理員一併鎖定唯讀，需先於「設定與授權」重新啟用後方可更新
+        if not user.is_active or not self.active:
+            return False
+        return user.is_manager or (user.role == User.Role.EMPLOYEE and self.members.filter(pk=user.pk).exists())
 
 class Membership(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE)
@@ -113,6 +121,51 @@ class RecordRevision(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['project', 'kind', 'record_key', 'digest'], name='unique_record_revision')]
         indexes = [models.Index(fields=['project', 'kind', 'date'], name='record_project_kind_date')]
+
+
+def screenshot_path(instance, filename):
+    ext = (instance.extension or 'png').lstrip('.').lower()
+    return f'projects/{instance.override.project_id}/screenshots/{instance.pk}.{ext}'
+
+
+class RecordOverride(models.Model):
+    """單篇紀錄的人工修訂與欄位鎖定表；鎖定之欄位在日後重新上傳 Excel 時不會被覆蓋。"""
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='record_overrides')
+    kind = models.CharField(max_length=12, choices=RecordRevision.Kind.choices)
+    record_key = models.CharField(max_length=64)
+    alt_record_key = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    url_locked = models.BooleanField(default=False)
+    url = models.TextField(blank=True, default='')
+    rating_locked = models.BooleanField(default=False)
+    rating = models.CharField(max_length=100, blank=True, default='')
+    body_locked = models.BooleanField(default=False)
+    body = models.TextField(blank=True, default='')
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['project', 'kind', 'record_key'], name='unique_record_override'),
+        ]
+        indexes = [
+            models.Index(fields=['project', 'kind', 'alt_record_key'], name='override_project_kind_alt'),
+        ]
+
+
+class RecordScreenshot(models.Model):
+    """單篇紀錄的手動上傳截圖（私有存放於 MEDIA_ROOT，經權限驗證端點輸出）。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    override = models.ForeignKey(RecordOverride, on_delete=models.CASCADE, related_name='screenshots')
+    image = models.FileField(upload_to=screenshot_path, max_length=240)
+    original_name = models.CharField(max_length=240, blank=True, default='')
+    content_type = models.CharField(max_length=40, default='image/png')
+    extension = models.CharField(max_length=10, default='png')
+    size_bytes = models.PositiveIntegerField(default=0)
+    uploaded_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'pk']
 
 class SentimentAlias(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE)

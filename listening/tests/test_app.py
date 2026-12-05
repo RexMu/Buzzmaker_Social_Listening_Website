@@ -164,12 +164,15 @@ class AppTests(TestCase):
         self.assertEqual(dict(response.context['brands']), {'LG': 1, '國際牌': 1})
 
     def test_date_filter_search_and_invalid_range(self):
-        self.publish()
+        version = self.publish()
         self.client.force_login(self.customer)
         url = reverse('project_section', args=[self.project.pk, 'articles'])
-        self.assertEqual(self.client.get(url, {'start': '2026-12-02', 'end': '2026-12-03'}).context['stats']['voice'], 0)
+        voice_day = version.records.get(kind='voice').date
+        after_start = (voice_day + timedelta(days=1)).isoformat()
+        after_end = (voice_day + timedelta(days=2)).isoformat()
+        self.assertEqual(self.client.get(url, {'start': after_start, 'end': after_end}).context['stats']['voice'], 0)
         self.assertEqual(self.client.get(url, {'search': '不存在'}).context['page'].paginator.count, 0)
-        self.assertEqual(self.client.get(url, {'start': '2026-12-03', 'end': '2026-12-01'}).status_code, 400)
+        self.assertEqual(self.client.get(url, {'start': after_end, 'end': voice_day.isoformat()}).status_code, 400)
 
     def test_html_escaped_and_csv_formula_protected(self):
         version = self.publish(body='<script>alert(1)</script>')
@@ -680,3 +683,254 @@ class AppTests(TestCase):
         self.assertNotContains(resp2, 'data-ai-tab="week"')
         self.assertContains(resp2, 'data-ai-tab="month"')
         self.assertContains(resp2, 'data-ai-tab="quarter"')
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', EMAIL_HOST='smtp.example.test')
+    def test_stale_date_warning_box_and_notify_checkbox_defaults_unchecked(self):
+        """預覽頁應展開偏舊日期警示框，且即使設定 SMTP，客戶通知信核取方塊仍預設不勾選。"""
+        from listening.tests.factories import mutate_workbook
+        stale_day = (timezone.localdate() - timedelta(days=800)).isoformat()
+        raw = mutate_workbook(workbook_bytes(), lambda w: setattr(w['LG聲量']['A2'], 'value', stale_day))
+        self.client.force_login(self.employee)
+        upload_resp = self.client.post(reverse('upload', args=[self.project.pk]), {'file': SimpleUploadedFile('stale.xlsx', raw)})
+        self.assertEqual(upload_resp.status_code, 302)
+        review_resp = self.client.get(upload_resp['Location'])
+        self.assertEqual(review_resp.status_code, 200)
+        self.assertContains(review_resp, 'bm-warn-box')
+        self.assertContains(review_resp, stale_day)
+        self.assertFalse(review_resp.context['form'].fields['notify_customers'].initial)
+
+    def test_future_date_rejected_on_upload(self):
+        """超過今日 + 1 天的未來日期於上傳即直接阻擋。"""
+        from listening.tests.factories import mutate_workbook
+        future_day = (timezone.localdate() + timedelta(days=365)).isoformat()
+        raw = mutate_workbook(workbook_bytes(), lambda w: setattr(w['LG聲量']['A2'], 'value', future_day))
+        self.client.force_login(self.employee)
+        resp = self.client.post(reverse('upload', args=[self.project.pk]), {'file': SimpleUploadedFile('future.xlsx', raw)})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '異常日期')
+        self.assertContains(resp, future_day)
+
+    def test_no_new_data_button_works_for_blank_and_existing_projects(self):
+        """「本日無新增資料」支援空白專案與既有專案，推進更新日期、顯示副標註記且無原檔下載。"""
+        today_iso = timezone.localdate().isoformat()
+        # 1. 全新空白專案可直接確認本日無新增資料
+        self.client.force_login(self.employee)
+        resp_blank = self.client.post(reverse('upload_no_new_data', args=[self.project.pk]))
+        self.assertEqual(resp_blank.status_code, 302)
+        dash_blank = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertContains(dash_blank, f'目前資料更新至 {today_iso}（本日無新增資料）')
+        self.assertEqual(dash_blank.context['stats']['voice'], 0)
+        v_blank = self.project.versions.first()
+        self.assertEqual(self.client.get(reverse('download_original', args=[self.project.pk, v_blank.pk])).status_code, 404)
+
+        # 2. 先發布舊資料後，再點本日無新增資料：保留所有既有紀錄並推進日期至今日
+        self.publish()
+        resp_keep = self.client.post(reverse('upload_no_new_data', args=[self.project.pk]))
+        self.assertEqual(resp_keep.status_code, 302)
+        dash_keep = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertContains(dash_keep, f'目前資料更新至 {today_iso}（本日無新增資料）')
+        self.assertEqual(dash_keep.context['stats']['voice'], 1)
+        self.assertEqual(dash_keep.context['filter'].cleaned_data['end'].isoformat(), today_iso)
+        self.assertTrue(AuditEvent.objects.filter(project=self.project, action='import_no_new_data').exists())
+
+    def test_archived_projects_visibility_and_readonly_for_staff_and_managers(self):
+        """封存專案移至專屬頁：客戶不可見，授權員工與管理員可見但連管理員一併鎖定唯讀。"""
+        version = self.publish()
+        record = version.records.get(kind='voice')
+        self.project.active = False
+        self.project.save(update_fields=['active'])
+
+        # 客戶：看不到封存專案頁（403）也看不到停用專案（404）
+        self.client.force_login(self.customer)
+        self.assertEqual(self.client.get(reverse('archived_projects')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('project_data', args=[self.project.pk])).status_code, 404)
+
+        # 未授權員工：封存專案頁 200 但看不到此專案
+        other_emp = User.objects.create_user('emp-other', password='Test-only-Password-482!', role='employee', email='other@example.com')
+        self.client.force_login(other_emp)
+        resp_other = self.client.get(reverse('archived_projects'))
+        self.assertEqual(resp_other.status_code, 200)
+        self.assertNotContains(resp_other, self.project.name)
+
+        # 授權員工：專案列表不出現，封存專案頁可見且可檢視數據，但寫入操作一律 403
+        self.client.force_login(self.employee)
+        self.assertNotContains(self.client.get(reverse('projects')), self.project.name)
+        self.assertContains(self.client.get(reverse('archived_projects')), self.project.name)
+        self.assertEqual(self.client.get(reverse('project_data', args=[self.project.pk])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('upload', args=[self.project.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('upload_no_new_data', args=[self.project.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('record_edit', args=[self.project.pk, record.pk]), {'url': 'https://example.com/x'}).status_code, 403)
+
+        # 管理員：封存專案亦鎖定唯讀（上傳與編輯皆 403），但仍可進入設定與授權重新啟用
+        self.client.force_login(self.manager)
+        self.assertNotContains(self.client.get(reverse('projects')), self.project.name)
+        self.assertContains(self.client.get(reverse('archived_projects')), self.project.name)
+        self.assertEqual(self.client.get(reverse('upload', args=[self.project.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('record_edit', args=[self.project.pk, record.pk]), {'url': 'https://example.com/x'}).status_code, 403)
+        self.assertEqual(self.client.get(reverse('project_edit', args=[self.project.pk])).status_code, 200)
+
+    def test_single_record_manual_edit_screenshots_field_lock_and_unlock(self):
+        """單篇手動編輯連結／評價／內文＋上傳截圖（最多 5 張），欄位鎖定不被後續 Excel 蓋掉，但回應數持續更新。"""
+        from listening.models import RecordOverride, RecordScreenshot
+        from listening.tests.factories import mutate_workbook
+        png_bytes = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+        version = self.publish(replies=5, rating='負評', body='原始內文')
+        record = version.records.get(kind='voice')
+
+        self.client.force_login(self.employee)
+        # 拒絕偽造圖片（SVG）
+        bad_shot = SimpleUploadedFile('xss.svg', b'<svg><script>alert(1)</script></svg>', content_type='image/svg+xml')
+        resp_bad = self.client.post(reverse('record_edit', args=[self.project.pk, record.pk]), {
+            'url': 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html',
+            'rating': '正評',
+            'body': '手動補貼完整內文',
+            'screenshots': [bad_shot],
+        })
+        self.assertEqual(resp_bad.status_code, 400)
+        self.assertContains(resp_bad, 'PNG、JPG 或 WebP', status_code=400)
+
+        # 正常編輯連結／評價／內文並上傳 2 張 PNG 截圖
+        shot1 = SimpleUploadedFile('shot1.png', png_bytes, content_type='image/png')
+        shot2 = SimpleUploadedFile('shot2.png', png_bytes, content_type='image/png')
+        resp_ok = self.client.post(reverse('record_edit', args=[self.project.pk, record.pk]), {
+            'url': 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html',
+            'rating': '正評',
+            'body': '手動補貼完整內文',
+            'screenshots': [shot1, shot2],
+        })
+        self.assertEqual(resp_ok.status_code, 302)
+        self.project.refresh_from_db()
+        updated_rec = self.project.current_version.records.get(kind='voice')
+        self.assertEqual(updated_rec.payload['rating'], '正評')
+        self.assertEqual(updated_rec.payload['body'], '手動補貼完整內文')
+        self.assertEqual(updated_rec.payload['url'], 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html')
+        self.assertEqual(RecordScreenshot.objects.filter(override__project=self.project).count(), 2)
+
+        # 客戶檢視：可看到修正後的內容與截圖，且不顯示「已手動鎖定」內部標記
+        self.client.force_login(self.customer)
+        cust_detail = self.client.get(reverse('record_detail', args=[self.project.pk, updated_rec.pk]))
+        self.assertContains(cust_detail, '手動補貼完整內文')
+        self.assertContains(cust_detail, '文章截圖（2 張）')
+        self.assertNotContains(cust_detail, '已手動鎖定')
+        shot_obj = RecordScreenshot.objects.filter(override__project=self.project).first()
+        self.assertEqual(self.client.get(reverse('record_screenshot', args=[self.project.pk, shot_obj.pk])).status_code, 200)
+
+        # 上傳超過 5 張截圖（已有 2 張再加 4 張）應被阻擋
+        self.client.force_login(self.employee)
+        extra_shots = [SimpleUploadedFile(f'e{i}.png', png_bytes, content_type='image/png') for i in range(4)]
+        resp_over = self.client.post(reverse('record_edit', args=[self.project.pk, updated_rec.pk]), {
+            'url': updated_rec.payload['url'],
+            'rating': '正評',
+            'body': '手動補貼完整內文',
+            'screenshots': extra_shots,
+        })
+        self.assertEqual(resp_over.status_code, 400)
+        self.assertContains(resp_over, '最多僅可上傳 5 張', status_code=400)
+
+        # 再次上傳新版 Excel（回應數從 5 增為 88，連結／評價／內文為舊資料）→ 鎖定欄位不被蓋掉，但回應數更新為 88！
+        self.publish(replies=88, rating='負評', body='新檔舊內文')
+        self.project.refresh_from_db()
+        after_reupload = self.project.current_version.records.get(kind='voice')
+        self.assertEqual(after_reupload.payload['replies'], 88)
+        self.assertEqual(after_reupload.payload['rating'], '正評')
+        self.assertEqual(after_reupload.payload['body'], '手動補貼完整內文')
+        self.assertEqual(after_reupload.payload['url'], 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html')
+
+        # 即使新 Excel 也改成使用「修改後的新連結」，透過 alt_record_key 依然對齊為同一篇（總數維持 1 篇）
+        def switch_to_new_url(w):
+            w['LG聲量']['D2'].hyperlink = 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html'
+            w['LG內文一覽']['C2'].hyperlink = 'https://www.ptt.cc/bbs/E-appliance/M.9999.A.001.html'
+            w['LG聲量']['E2'].value = 120
+        raw_alt = mutate_workbook(workbook_bytes(rating='負評', body='換連結後的舊內文'), switch_to_new_url)
+        draft_alt = stage_import(self.project, self.employee, SimpleUploadedFile('alt.xlsx', raw_alt))
+        publish_import(draft_alt, self.employee, {}, confirm_removed=True)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.current_version.records.filter(kind='voice').count(), 1)
+        alt_rec = self.project.current_version.records.get(kind='voice')
+        self.assertEqual(alt_rec.payload['replies'], 120)
+        self.assertEqual(alt_rec.payload['body'], '手動補貼完整內文')
+
+        # 解除鎖定後，日後上傳新 Excel 可重新更新評價與內文，並保留既有截圖
+        unlock_resp = self.client.post(reverse('record_unlock', args=[self.project.pk, alt_rec.pk]))
+        self.assertEqual(unlock_resp.status_code, 302)
+        self.publish(replies=150, rating='負評', body='解除鎖定後的新內文')
+        self.project.refresh_from_db()
+        unlocked_rec = self.project.current_version.records.get(kind='voice')
+        self.assertEqual(unlocked_rec.payload['rating'], '負評')
+        self.assertEqual(unlocked_rec.payload['body'], '解除鎖定後的新內文')
+        self.assertEqual(RecordScreenshot.objects.filter(override__project=self.project).count(), 2)
+        self.assertTrue(RecordOverride.objects.filter(project=self.project).exists())
+
+    def test_online_backup_create_download_restore_and_five_day_retention(self):
+        """管理員可線上建立／下載／還原完整備份（含資料庫與截圖），並自動清理超過 5 天的自動備份。"""
+        import tempfile
+        from pathlib import Path
+        from listening.backup_service import create_backup, prune_old_backups
+        from listening.models import RecordScreenshot
+
+        with tempfile.TemporaryDirectory() as backup_dir:
+            with override_settings(BACKUP_ROOT=Path(backup_dir), BACKUP_RETENTION_DAYS=5):
+                # 1. 非管理員無法存取備份頁
+                self.client.force_login(self.employee)
+                self.assertEqual(self.client.get(reverse('backups')).status_code, 403)
+
+                # 2. 先建立資料與一張截圖，接著一鍵建立手動備份並下載
+                version = self.publish(body='備份前的重要內文')
+                rec = version.records.get(kind='voice')
+                png_bytes = b'\x89PNG\r\n\x1a\n' + b'\x00' * 40
+                self.client.force_login(self.manager)
+                self.client.post(reverse('record_edit', args=[self.project.pk, rec.pk]), {
+                    'url': 'https://example.com/saved-url',
+                    'rating': '正評',
+                    'body': '備份前的鎖定內文',
+                    'screenshots': [SimpleUploadedFile('backup-shot.png', png_bytes, content_type='image/png')],
+                })
+                create_resp = self.client.post(reverse('backup_create'))
+                self.assertEqual(create_resp.status_code, 302)
+                page = self.client.get(reverse('backups'))
+                self.assertEqual(page.status_code, 200)
+                backup_items = page.context['backups']
+                self.assertEqual(len(backup_items), 1)
+                fname = backup_items[0]['filename']
+                dl = self.client.get(reverse('backup_download', args=[fname]))
+                self.assertEqual(dl.status_code, 200)
+                zip_bytes = b''.join(dl.streaming_content)
+
+                # 3. 故意破壞資料（新增其他專案＋把既有專案改名）
+                Project.objects.create(name='還原後應消失的臨時專案', client='臨時')
+                self.project.name = '被誤改的專案名'
+                self.project.save(update_fields=['name'])
+
+                # 4. 密碼錯誤或確認字錯誤應拒絕還原（400）
+                bad_restore = self.client.post(reverse('backup_restore_server'), {
+                    'filename': fname,
+                    'password': 'WrongPassword!',
+                    'confirm_text': 'RESTORE',
+                })
+                self.assertEqual(bad_restore.status_code, 400)
+                self.assertEqual(Project.objects.get(pk=self.project.pk).name, '被誤改的專案名')
+
+                # 5. 正確密碼＋RESTORE 透過「上傳 .zip」還原（同時驗證還原前安全快照與截圖完整復原）
+                ok_restore = self.client.post(reverse('backup_restore_upload'), {
+                    'backup_file': SimpleUploadedFile(fname, zip_bytes, content_type='application/zip'),
+                    'password': 'Test-only-Password-482!',
+                    'confirm_text': 'RESTORE',
+                })
+                self.assertEqual(ok_restore.status_code, 302)
+                self.assertEqual(Project.objects.get(pk=self.project.pk).name, 'LG 測試專案')
+                self.assertFalse(Project.objects.filter(name='還原後應消失的臨時專案').exists())
+                restored_shot = RecordScreenshot.objects.get()
+                self.assertTrue(Path(restored_shot.image.path).exists())
+                # 驗證 sequence 重置後仍可正常新增專案不報主鍵衝突
+                extra = Project.objects.create(name='還原後新建專案', client='正常')
+                self.assertIsNotNone(extra.pk)
+
+                # 6. 驗證保留 5 天自動清理邏輯（建立 10 天前與 1 天前的自動備份檔）
+                old_auto = Path(backup_dir) / 'buzzmaker-backup-20200101-030000-auto.zip'
+                old_auto.write_bytes(zip_bytes)
+                recent = create_backup(kind='auto', keep_days=5)
+                self.assertFalse(old_auto.exists())
+                self.assertTrue(Path(recent['path']).exists())
+                # 即使只剩一份很久以前的自動備份，也會至少保留最新 1 份不清空
+                prune_old_backups(keep_days=5)
+                self.assertTrue(Path(recent['path']).exists())

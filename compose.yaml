@@ -32,11 +32,14 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-buzzmaker}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MEDIA_ROOT: /app/private-media
+      BACKUP_ROOT: /app/private-backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-5}
       TZ: Asia/Taipei
     ports:
       - "${APP_BIND_IP:-127.0.0.1}:2004:2004"
     volumes:
       - uploads:/app/private-media
+      - backups:/app/private-backups
     read_only: true
     tmpfs:
       - /tmp:size=256m,mode=1777
@@ -52,6 +55,36 @@ services:
       start_period: 60s
       retries: 3
     networks: [backend, edge]
+  # 每日自動備份服務（共用現有網站映像，每天凌晨 03:00 自動備份資料庫＋上傳檔與截圖，保留最近 5 天）
+  backup:
+    image: buzzmaker-social-listening:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/app/scripts/backup-loop.sh"]
+    env_file: .env
+    environment:
+      DEBUG: "0"
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-buzzmaker}
+      POSTGRES_USER: ${POSTGRES_USER:-buzzmaker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MEDIA_ROOT: /app/private-media
+      BACKUP_ROOT: /app/private-backups
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-5}
+      TZ: Asia/Taipei
+    volumes:
+      - uploads:/app/private-media:ro
+      - backups:/app/private-backups
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [backend]
   # 選用：Cloudflare Tunnel 對外安全通道（搭配 --profile tunnel 或 COMPOSE_PROFILES=tunnel 啟用）
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -69,6 +102,7 @@ services:
 volumes:
   database:
   uploads:
+  backups:
 networks:
   backend:
     internal: true

@@ -866,9 +866,125 @@ button, input, select { font: inherit; }
 .bm-thinking-row { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: center; }
 .bm-thinking-hint { margin: 0 !important; }
 
+/* 偏舊日期展開式警示框、本日無新增資料、封存橫幅 */
+.bm-warn-box {
+  margin: 18px 0;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: #fff9eb;
+  border: 1.5px solid #e0a82e;
+  border-left: 4px solid #c97a0a;
+  color: #5c3a06;
+  font-size: 13px;
+}
+.bm-warn-title { font-size: 13.5px; font-weight: 700; color: #7c4a03; margin-bottom: 6px; }
+.bm-warn-desc { margin: 0 0 8px !important; line-height: 1.65; color: #6e4508; font-size: 12.5px; }
+.bm-warn-box ul { margin: 6px 0 4px; padding-left: 20px; line-height: 1.7; }
+.bm-no-new-panel { margin-top: 20px; border-left: 3.5px solid #292724 !important; }
+.bm-no-new-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.bm-no-new-form { display: grid; gap: 12px; }
+.bm-archived-banner { border-left-color: #970815; background: #fdf4f3; color: #7a0912; }
+
+/* 單篇細節頁：鎖定標籤、截圖網格、編輯器與 Ctrl+V 貼圖區、燈箱 */
+.bm-tag-lock { background: #fcf4de !important; color: #7c4a03 !important; border: 1px solid #ead49b; }
+.bm-shots-section { margin: 22px 0; }
+.bm-shots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-top: 10px; }
+.bm-shot-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e4dfd6;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #faf8f3;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.bm-shot-card:hover { border-color: #c90b18; transform: translateY(-2px); }
+.bm-shot-card img { width: 100%; height: 150px; object-fit: cover; display: block; background: #efebe3; }
+.bm-shot-caption { padding: 7px 10px; font-size: 11.5px; color: #57524c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bm-record-footer-actions { margin-top: 18px; }
+.bm-record-edit-panel { margin-top: 20px; }
+.bm-record-editor-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 14px;
+  color: #292724;
+  list-style: none;
+}
+.bm-record-editor-summary::-webkit-details-marker { display: none; }
+.bm-record-editor-summary::before { content: "▸ "; color: #c90b18; margin-right: 4px; }
+.bm-record-editor[open] .bm-record-editor-summary::before { content: "▾ "; }
+.bm-record-editor-body { margin-top: 16px; padding-top: 16px; border-top: 1px solid #efeae1; }
+.bm-shots-manage { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 10px; }
+.bm-shot-remove-item {
+  display: flex !important;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #e4dfd6;
+  border-radius: 8px;
+  background: #faf8f3;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  cursor: pointer;
+}
+.bm-shot-remove-item img { width: 100%; height: 92px; object-fit: cover; border-radius: 6px; display: block; }
+.bm-shot-remove-item span { display: inline-flex; align-items: center; gap: 6px; color: #970815; }
+.bm-paste-zone {
+  padding: 16px;
+  border: 1.5px dashed #cfc8bc;
+  border-radius: 10px;
+  background: #faf8f3;
+  display: grid;
+  gap: 4px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #57524c;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.bm-paste-zone:focus, .bm-paste-zone.is-active { border-color: #c90b18; background: #fff7f6; outline: none; }
+.bm-paste-zone strong { color: #292724; font-size: 13px; }
+.bm-unlock-form { margin-top: 14px; padding-top: 14px; border-top: 1px dashed #e4dfd6; }
+
+/* 截圖大圖燈箱（純外連 JS 掛載於 body） */
+.bm-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(24, 22, 20, 0.86);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  box-sizing: border-box;
+}
+.bm-lightbox[hidden] { display: none !important; }
+.bm-lightbox img { max-width: min(96vw, 1280px); max-height: 82vh; border-radius: 10px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45); background: #fff; }
+.bm-lightbox-bar { display: flex; align-items: center; gap: 12px; color: #faf8f3; font-size: 13px; flex-wrap: wrap; justify-content: center; }
+.bm-lightbox-close {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.bm-lightbox-close:hover { background: rgba(255, 255, 255, 0.24); }
+
+/* 系統備份與線上還原雙欄 */
+.bm-backup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 20px; align-items: start; }
+
 @media (max-width: 1024px) {
   #app .bm-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .bm-two-tier, .bm-api-layout, .bm-ai-grid { grid-template-columns: 1fr; }
+  .bm-two-tier, .bm-api-layout, .bm-ai-grid, .bm-backup-grid { grid-template-columns: 1fr; }
   .bm-provider-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bm-model-price-row, .bm-ai-key-grid, .bm-thinking-row { grid-template-columns: 1fr; }
 }

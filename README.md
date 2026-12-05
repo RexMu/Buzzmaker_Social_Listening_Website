@@ -141,7 +141,14 @@ CSRF_TRUSTED_ORIGINS=https://你的NAS區網IP:2443
 
 未變動的文章／紀錄共用相同修訂資料，版本保留修訂參照；有變動時才新增資料內容。Excel 原檔仍會占用獨立空間。
 
-每天從 NAS 專案目錄執行：
+### 每日自動備份與線上還原（免 SSH 指令）
+
+`compose.synology.yaml` 與 `compose.yaml` 已內建 `backup` 每日自動備份服務（共用既有網站映像，免額外下載）：
+- 預設每天**台灣時間凌晨 03:00**（可於 `.env` 調整 `BACKUP_HOUR`）自動建立包含完整資料庫快照、原始 Excel 與單篇截圖的 `.zip` 備份檔，並自動保留最近 **5 天**（可調整 `BACKUP_RETENTION_DAYS`）。
+- 管理員可於網站後台 **「系統備份」**（`/manage/backups/`）直接檢視近 5 天自動備份、一鍵立即建立手動備份、下載 `.zip` 檔做異地保存，或直接從清單／上傳 `.zip` 線上還原（需驗證管理員密碼並輸入 `RESTORE`，還原前會自動先保留一份安全快照）。
+- **跨機還原提醒**：請妥善另存 `.env`；只要新機沿用相同的 `DJANGO_SECRET_KEY`，連同加密儲存的 AI API Key 都會無縫復原（若更換新的 `DJANGO_SECRET_KEY`，所有專案、帳號與數據皆正常還原，只需於「API 設定」重填一次 AI API Key）。
+
+若需額外從命令列使用 PostgreSQL 原生備份，亦可於 NAS 專案目錄執行：
 
 ```sh
 sh scripts/backup.sh /volume1/backup/buzzmaker

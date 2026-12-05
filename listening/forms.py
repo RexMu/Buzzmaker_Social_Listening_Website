@@ -158,9 +158,10 @@ class ReviewForm(StyledForm, forms.Form):
                 help_text='保持勾選會自動保留舊紀錄並以新版更新重複或小幅修改的項目；取消勾選則會將缺少的舊紀錄自目前版本移除（舊版仍保留於歷史紀錄）。',
             )
         has_smtp = bool(settings.EMAIL_HOST)
-        self.fields['notify_customers'].initial = has_smtp
+        # 預設改為不勾選，由操作人員視當次更新需求決定是否寄送通知信
+        self.fields['notify_customers'].initial = False
         self.fields['notify_customers'].help_text = (
-            '將逐封獨立寄出專案更新摘要給已授權且啟用中的客戶帳號。'
+            '勾選後將逐封獨立寄出專案更新摘要給已授權且啟用中的客戶帳號。'
             if has_smtp
             else '目前尚未在 .env 設定 SMTP 寄信服務；勾選後發布仍會成功，但不會實際寄出信件。'
         )
@@ -254,6 +255,76 @@ class EmailTestForm(StyledForm, forms.Form):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.style_fields()
+
+
+class RecordOverrideForm(StyledForm, forms.Form):
+    """單篇紀錄人工修訂表單（編輯連結／評價／內文；截圖由 multipart 檔案欄位處理）。"""
+    url = forms.CharField(
+        label='原文連結',
+        required=False,
+        max_length=2000,
+        widget=forms.URLInput(attrs={'placeholder': 'https://...（留白可清空連結）'}),
+    )
+    rating = forms.ChoiceField(label='評價分類', required=False)
+    body = forms.CharField(
+        label='文章內文',
+        required=False,
+        widget=forms.Textarea(attrs={'rows': 6, 'placeholder': '可補填或修正文章內文（儲存後鎖定，不會被後續 Excel 覆蓋）'}),
+    )
+
+    def __init__(self, *args, record=None, rating_choices=(), **kwargs):
+        self.record = record
+        super().__init__(*args, **kwargs)
+        if record and record.kind == 'competitor':
+            self.fields.pop('rating', None)
+            self.fields.pop('body', None)
+        else:
+            choices = list(dict.fromkeys([c for c in rating_choices if c]))
+            self.fields['rating'].choices = [('', '（未分類／留白）')] + [(c, c) for c in choices]
+        self.style_fields()
+
+
+class BackupRestoreVerifyForm(StyledForm, forms.Form):
+    """線上還原二次安全驗證表單（需輸入管理員密碼與 RESTORE 確認字）。"""
+    password = forms.CharField(
+        label='目前管理員密碼',
+        widget=forms.PasswordInput(attrs={'autocomplete': 'current-password', 'placeholder': '請輸入目前登入的管理員密碼'}),
+    )
+    confirm_text = forms.CharField(
+        label='輸入 RESTORE 確認覆寫還原',
+        max_length=20,
+        widget=forms.TextInput(attrs={'placeholder': '請輸入 RESTORE', 'autocomplete': 'off'}),
+    )
+
+    def __init__(self, *args, actor=None, **kwargs):
+        self.actor = actor
+        super().__init__(*args, **kwargs)
+        self.style_fields()
+
+    def clean_password(self):
+        pwd = self.cleaned_data.get('password') or ''
+        if not self.actor or not self.actor.check_password(pwd):
+            raise forms.ValidationError('管理員密碼不正確，請重新輸入。')
+        return pwd
+
+    def clean_confirm_text(self):
+        val = (self.cleaned_data.get('confirm_text') or '').strip().upper()
+        if val != 'RESTORE':
+            raise forms.ValidationError('請正確輸入 RESTORE 以確認執行還原。')
+        return val
+
+
+class BackupUploadRestoreForm(BackupRestoreVerifyForm):
+    """從電腦上傳完整備份 .zip 檔進行線上還原的表單。"""
+    backup_file = forms.FileField(
+        label='完整備份檔案（.zip）',
+        widget=forms.FileInput(attrs={'accept': '.zip'}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.order_fields(['backup_file', 'password', 'confirm_text'])
         self.style_fields()
 
 

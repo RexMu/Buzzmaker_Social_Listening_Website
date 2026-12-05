@@ -6,6 +6,7 @@ __pycache__/
 .env.*
 !.env.example
 private-media/
+private-backups/
 staticfiles/
 backups/
 *.xlsx

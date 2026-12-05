@@ -40,6 +40,13 @@ from .ai_service import (
     test_ai_connection,
     unpublish_project_ai_analysis,
 )
+from .backup_service import (
+    create_backup,
+    delete_backup,
+    list_backups,
+    restore_backup,
+    safe_backup_path,
+)
 from .demo import create_demo_project
 from .email_templates import (
     DEFAULT_RESET_BODY,
@@ -50,10 +57,12 @@ from .email_templates import (
     UPDATE_TEMPLATE_VARIABLES,
     send_template_test_email,
 )
-from .excel import ExcelError, HEADERS
+from .excel import ExcelError, HEADERS, STANDARD_RATINGS
 from .forms import (
     AISettingsForm,
     AccountForm,
+    BackupRestoreVerifyForm,
+    BackupUploadRestoreForm,
     ConfiguredPasswordResetForm,
     CustomerAccountForm,
     EmailTemplateSettingsForm,
@@ -62,11 +71,34 @@ from .forms import (
     ProjectAIAnalyzeForm,
     ProjectAIPublishForm,
     ProjectForm,
+    RecordOverrideForm,
     ReviewForm,
     UploadForm,
 )
-from .models import AISettings, AuditEvent, EmailTemplateSettings, ImportVersion, LoginAttempt, Project, ProjectAIAnalysis, User
-from .services import publish_import, require_writer, restore_version, send_project_update_notifications, stage_import
+from .models import (
+    AISettings,
+    AuditEvent,
+    EmailTemplateSettings,
+    ImportVersion,
+    LoginAttempt,
+    Project,
+    ProjectAIAnalysis,
+    RecordOverride,
+    RecordScreenshot,
+    SentimentAlias,
+    User,
+)
+from .services import (
+    MAX_RECORD_SCREENSHOTS,
+    publish_import,
+    publish_no_new_data,
+    require_writer,
+    restore_version,
+    save_record_override,
+    send_project_update_notifications,
+    stage_import,
+    unlock_record_override,
+)
 
 logger = logging.getLogger(__name__)
 INVALID_SHEET_CHARS = re.compile(r'[\\/*?:\[\]]')
@@ -163,10 +195,25 @@ def health(request):
 
 @login_required
 def projects(request):
-    items = list(Project.objects.visible_to(request.user).select_related('current_version').order_by('-active', 'name'))
+    # 專案列表僅顯示啟用中的專案（停用專案統一移至「封存專案」頁）
+    items = list(Project.objects.visible_to(request.user).filter(active=True).select_related('current_version').order_by('name'))
     if request.user.role == User.Role.CUSTOMER and not request.user.is_manager and len(items) == 1:
         return redirect('project_data', project_id=items[0].pk)
-    return render(request, 'listening/projects.html', {**nav_context(request), 'projects': items})
+    return render(request, 'listening/projects.html', {**nav_context(request), 'projects': items, 'is_archived_view': False})
+
+
+@login_required
+def archived_projects(request):
+    """封存專案頁：僅管理員與員工可見；管理員見全部停用專案，員工僅見自己有授權的停用專案，皆為唯讀。"""
+    if not (request.user.is_manager or request.user.role == User.Role.EMPLOYEE):
+        raise PermissionDenied('此帳號無法檢視封存專案。')
+    items = list(Project.objects.visible_to(request.user).filter(active=False).select_related('current_version').order_by('name'))
+    return render(request, 'listening/projects.html', {
+        **nav_context(request),
+        'page_group': 'archived_projects',
+        'projects': items,
+        'is_archived_view': True,
+    })
 
 def _existing_companies():
     return sorted({c.strip() for c in User.objects.filter(role=User.Role.CUSTOMER).exclude(company='').values_list('company', flat=True) if c.strip()})
@@ -182,7 +229,7 @@ def project_edit(request, project_id=None):
             project.members.set(form.cleaned_data['members'])
             AuditEvent.objects.create(actor=request.user, project=project, action='project_saved', details={'name': project.name, 'active': project.active, 'member_ids': sorted(project.members.values_list('pk', flat=True))})
         messages.success(request, '專案與授權已儲存。')
-        return redirect('projects')
+        return redirect('projects' if project.active else 'archived_projects')
     member_qs = list(form.fields['members'].queryset)
     if request.method == 'POST':
         selected_ids = {int(v) for v in request.POST.getlist('members') if v.isdigit()}
@@ -323,6 +370,15 @@ def filtered_records(request, version, section='overview'):
     base_records = version.records.all() if version else None
     bounds = base_records.aggregate(first=Min('date'), last=Max('date')) if base_records is not None else {'first': None, 'last': None}
     end = bounds['last'] or timezone.localdate()
+    # 若最新版本涵蓋日期已推進至今日（例如「本日無新增資料」確認），讓預設篩選與趨勢圖延伸至該日期
+    review_date_to = (version.review or {}).get('date_to') if version else ''
+    if review_date_to:
+        try:
+            parsed_review_end = date.fromisoformat(review_date_to)
+            if bounds['last'] is None or parsed_review_end > end:
+                end = parsed_review_end
+        except ValueError:
+            pass
     first = bounds['first']
     if first and first.year < end.year and (end - first).days <= 366:
         default_start = first
@@ -484,6 +540,56 @@ def project_data(request, project_id, section='overview'):
     }
     return render(request, 'listening/dashboard.html', context, status=200 if form.is_valid() else 400)
 
+def _record_detail_context(request, project, version, record, edit_form=None, edit_open=False):
+    version_arg = urlencode({'version': version.pk}) if version.pk != project.current_version_id else ''
+    override = (
+        RecordOverride.objects.filter(project=project, kind=record.kind, record_key=record.record_key)
+        .select_related('updated_by')
+        .prefetch_related('screenshots')
+        .first()
+    )
+    screenshots = list(override.screenshots.all()) if override else []
+    locked_labels = []
+    if override:
+        if override.url_locked:
+            locked_labels.append('原文連結')
+        if override.rating_locked:
+            locked_labels.append('評價')
+        if override.body_locked:
+            locked_labels.append('內文')
+    is_locked = bool(locked_labels)
+    can_edit_record = (not version_arg) and project.can_write(request.user)
+    if can_edit_record and edit_form is None:
+        alias_targets = list(SentimentAlias.objects.filter(project=project).values_list('target', flat=True))
+        current_rating = record.payload.get('rating', '')
+        rating_choices = list(STANDARD_RATINGS) + alias_targets + ([current_rating] if current_rating and current_rating != '未分類' else [])
+        edit_form = RecordOverrideForm(
+            record=record,
+            rating_choices=rating_choices,
+            initial={
+                'url': record.payload.get('url', ''),
+                'rating': '' if current_rating == '未分類' else current_rating,
+                'body': record.payload.get('body', ''),
+            },
+        )
+    return {
+        **nav_context(request, project),
+        'record': record,
+        'data': record.payload,
+        'version': version,
+        'version_arg': version_arg,
+        'override': override,
+        'screenshots': screenshots,
+        'is_locked': is_locked,
+        'locked_labels': locked_labels,
+        'can_edit_record': can_edit_record,
+        'edit_form': edit_form,
+        'edit_open': edit_open,
+        'max_screenshots': MAX_RECORD_SCREENSHOTS,
+        'remaining_screenshot_slots': max(0, MAX_RECORD_SCREENSHOTS - len(screenshots)),
+    }
+
+
 @login_required
 def record_detail(request, project_id, record_id):
     project = get_project(request, project_id)
@@ -491,8 +597,76 @@ def record_detail(request, project_id, record_id):
     if not version:
         raise Http404
     record = get_object_or_404(version.records, pk=record_id, project=project)
-    version_arg = urlencode({'version': version.pk}) if version.pk != project.current_version_id else ''
-    return render(request, 'listening/record.html', {**nav_context(request, project), 'record': record, 'data': record.payload, 'version': version, 'version_arg': version_arg})
+    return render(request, 'listening/record.html', _record_detail_context(request, project, version, record))
+
+
+@login_required
+@require_POST
+def record_edit(request, project_id, record_id):
+    """單篇對話細節頁手動編輯連結／評價／內文與上傳截圖，並鎖定已編輯欄位。"""
+    project = get_project(request, project_id)
+    require_writer(project, request.user)
+    version = project.current_version
+    if not version:
+        raise Http404
+    record = get_object_or_404(version.records, pk=record_id, project=project)
+    alias_targets = list(SentimentAlias.objects.filter(project=project).values_list('target', flat=True))
+    current_rating = record.payload.get('rating', '')
+    rating_choices = list(STANDARD_RATINGS) + alias_targets + ([current_rating] if current_rating and current_rating != '未分類' else [])
+    form = RecordOverrideForm(request.POST, record=record, rating_choices=rating_choices)
+    if form.is_valid():
+        try:
+            new_rev, _ = save_record_override(
+                project,
+                record,
+                request.user,
+                url=form.cleaned_data.get('url'),
+                rating=(form.cleaned_data.get('rating') or '未分類') if 'rating' in form.fields else None,
+                body=form.cleaned_data.get('body') if 'body' in form.fields else None,
+                new_screenshots=request.FILES.getlist('screenshots'),
+                delete_screenshot_ids=request.POST.getlist('delete_screenshots'),
+            )
+            messages.success(request, '已儲存本篇修訂與截圖，已手動編輯的欄位將鎖定不被後續上傳覆蓋。')
+            return redirect('record_detail', project_id=project.pk, record_id=new_rev.pk)
+        except ValidationError as exc:
+            form.add_error(None, exc)
+    return render(
+        request,
+        'listening/record.html',
+        _record_detail_context(request, project, version, record, edit_form=form, edit_open=True),
+        status=400,
+    )
+
+
+@login_required
+@require_POST
+def record_unlock(request, project_id, record_id):
+    """解除單篇欄位鎖定，恢復為日後上傳 Excel 時可重新更新。"""
+    project = get_project(request, project_id)
+    require_writer(project, request.user)
+    version = project.current_version
+    if not version:
+        raise Http404
+    record = get_object_or_404(version.records, pk=record_id, project=project)
+    if unlock_record_override(project, record, request.user):
+        messages.success(request, '已解除本篇欄位鎖定，日後上傳新 Excel 時將可重新更新連結、評價與內文。')
+    else:
+        messages.info(request, '本篇目前並未鎖定任何欄位。')
+    return redirect('record_detail', project_id=project.pk, record_id=record.pk)
+
+
+@login_required
+def record_screenshot(request, project_id, screenshot_id):
+    """經專案權限驗證後輸出私有截圖（符合嚴格 CSP 與私有存取原則）。"""
+    project = get_project(request, project_id)
+    shot = get_object_or_404(RecordScreenshot.objects.select_related('override'), pk=screenshot_id, override__project=project)
+    try:
+        response = FileResponse(shot.image.open('rb'), content_type=shot.content_type or 'image/png')
+        response['Content-Disposition'] = f'inline; filename="{shot.pk}.{shot.extension or "png"}"'
+        return response
+    except (FileNotFoundError, OSError):
+        raise Http404('截圖檔案已不存在，請聯絡管理員。')
+
 
 @login_required
 def upload(request, project_id):
@@ -505,7 +679,41 @@ def upload(request, project_id):
             return redirect('import_review', project_id=project.pk, version_id=version.pk)
         except (ExcelError, ValidationError) as exc:
             form.add_error('file', exc.messages if isinstance(exc, ValidationError) else str(exc))
-    return render(request, 'listening/upload.html', {**nav_context(request, project), 'form': form, 'section': 'upload'})
+    today_iso = timezone.localdate().isoformat()
+    curr = project.current_version
+    curr_review = (curr.review or {}) if curr else {}
+    already_checked_today = bool(curr and curr_review.get('no_new_data') and curr_review.get('checked_date') == today_iso)
+    return render(request, 'listening/upload.html', {
+        **nav_context(request, project),
+        'form': form,
+        'section': 'upload',
+        'today_iso': today_iso,
+        'has_smtp': bool(settings.EMAIL_HOST),
+        'already_checked_today': already_checked_today,
+        'last_checked_at': curr.published_at if already_checked_today else None,
+    })
+
+
+@login_required
+@require_POST
+def upload_no_new_data(request, project_id):
+    """確認本日無新增資料並直接發布更新（推進專案更新日期至今日）。"""
+    project = get_project(request, project_id)
+    require_writer(project, request.user)
+    published = publish_no_new_data(project, request.user)
+    today_iso = (published.review or {}).get('checked_date') or timezone.localdate().isoformat()
+    messages.success(request, f'已完成本日（{today_iso}）無新增資料確認並更新專案日期。')
+    if request.POST.get('notify_customers'):
+        notify_result = send_project_update_notifications(project, published, request.user)
+        if notify_result['status'] == 'sent':
+            messages.success(request, f"已寄出更新通知信給 {notify_result['sent']} 位專案客戶。")
+        elif notify_result['status'] == 'unconfigured':
+            messages.warning(request, '尚未設定 SMTP 寄信服務，本次未實際寄出客戶通知信。')
+        elif notify_result['status'] == 'failed':
+            messages.warning(request, '已更新專案日期，但客戶通知信寄送失敗，請檢視系統紀錄與 SMTP 設定。')
+        elif notify_result['status'] == 'no_recipients':
+            messages.info(request, '此專案目前尚無啟用中且具 Email 的客戶帳號，未寄出通知信。')
+    return redirect('project_data', project_id=project.pk)
 
 @login_required
 def import_review(request, project_id, version_id):
@@ -573,6 +781,8 @@ def download_original(request, project_id, version_id):
     if not project.can_write(request.user):
         versions = versions.filter(status=ImportVersion.Status.PUBLISHED)
     version = get_object_or_404(versions, pk=version_id)
+    if not version.original_file:
+        raise Http404('此版本為「本日無新增資料」確認紀錄，無原始 Excel 檔案可下載。')
     try:
         return FileResponse(version.original_file.open('rb'), as_attachment=True, filename=version.original_name, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     except (FileNotFoundError, OSError):
@@ -681,7 +891,13 @@ AUDIT_ACTION_LABELS = {
     'demo_project_created': '建立 Demo 示範專案',
     'import_staged': '上傳待確認 Excel',
     'import_published': '發布數據版本',
+    'import_no_new_data': '確認本日無新增資料',
     'version_restored': '還原歷史版本',
+    'record_edited': '手動編輯單篇紀錄',
+    'record_unlocked': '解除單篇鎖定',
+    'backup_created': '建立系統完整備份',
+    'backup_deleted': '刪除系統備份檔',
+    'backup_restored': '線上還原系統備份',
     'update_email_sent': '寄送客戶更新通知信',
     'update_email_skipped': '略過客戶更新通知信',
     'update_email_failed': '客戶更新通知信寄送失敗',
@@ -748,7 +964,37 @@ def format_audit_event(event, user_map, project_map):
             summary_bits.append(f'保留舊資料 {d["preserved"]}')
         if d.get('preserved_optional'):
             summary_bits.append(f'沿用既有平衡置入 {d["preserved_optional"]}')
+        if d.get('locked_preserved'):
+            summary_bits.append(f'保留人工鎖定 {d["locked_preserved"]}')
         parts.append('／'.join(summary_bits) + ' 筆')
+    elif action == 'import_no_new_data':
+        if d.get('checked_date'):
+            parts.append(f'確認日期：{d["checked_date"]}')
+        if d.get('version'):
+            parts.append(f'版本：{str(d["version"])[:8]}')
+        parts.append(f'沿用既有紀錄 {d.get("unchanged", 0)} 筆')
+    elif action == 'record_edited':
+        if d.get('title'):
+            parts.append(f'文章：{d["title"]}')
+        if d.get('changed'):
+            parts.append('異動：' + '、'.join(d['changed']))
+    elif action == 'record_unlocked':
+        if d.get('title'):
+            parts.append(f'文章：{d["title"]}')
+        parts.append('已解除欄位鎖定')
+    elif action == 'backup_created':
+        if d.get('filename'):
+            parts.append(f'檔案：{d["filename"]}')
+        if d.get('size_bytes'):
+            parts.append(f'大小：{max(1, round(d["size_bytes"] / 1024))} KB')
+    elif action == 'backup_deleted':
+        if d.get('filename'):
+            parts.append(f'檔案：{d["filename"]}')
+    elif action == 'backup_restored':
+        if d.get('source'):
+            parts.append(f'來源：{d["source"]}')
+        if d.get('pre_snapshot'):
+            parts.append(f'還原前快照：{d["pre_snapshot"]}')
     elif action == 'version_restored':
         prev = str(d.get('previous') or '')[:8] or '無'
         curr = str(d.get('version') or '')[:8]
@@ -1063,3 +1309,120 @@ def project_ai(request, project_id):
         'analyze_form': analyze_form,
         'publish_form': publish_form,
     })
+
+
+@manager_required
+def backups(request):
+    """管理員後台「系統備份與還原」頁：管理近 5 天自動備份、一鍵手動備份／下載與線上還原。"""
+    items = list_backups()
+    return render(request, 'listening/backups.html', {
+        'page_group': 'backups',
+        'backups': items,
+        'retention_days': settings.BACKUP_RETENTION_DAYS,
+        'max_upload_mb': settings.MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024),
+        'upload_form': BackupUploadRestoreForm(actor=request.user),
+        'server_form': BackupRestoreVerifyForm(actor=request.user),
+    })
+
+
+@manager_required
+@require_POST
+def backup_create(request):
+    """管理員於後台一鍵立即建立完整備份（資料庫＋原始 Excel 與截圖）。"""
+    result = create_backup(kind='manual', actor=request.user)
+    size_kb = max(1, round(result['size_bytes'] / 1024))
+    messages.success(request, f"已建立完整備份：{result['filename']}（{size_kb} KB）。")
+    return redirect('backups')
+
+
+@manager_required
+def backup_download(request, filename):
+    """下載指定的伺服器端完整備份 .zip 檔（供異地保存）。"""
+    try:
+        path = safe_backup_path(filename)
+    except ValidationError:
+        raise Http404
+    if not path.exists():
+        raise Http404('找不到指定的備份檔。')
+    return FileResponse(path.open('rb'), as_attachment=True, filename=path.name, content_type='application/zip')
+
+
+@manager_required
+@require_POST
+def backup_delete(request, filename):
+    """刪除指定的伺服器端備份檔。"""
+    try:
+        delete_backup(filename, actor=request.user)
+        messages.success(request, f'已刪除備份檔：{filename}。')
+    except ValidationError as exc:
+        messages.error(request, '；'.join(exc.messages))
+    return redirect('backups')
+
+
+def _finish_restore_response(request, result, source_label):
+    refreshed = User.objects.filter(pk=request.user.pk, is_active=True).first()
+    if refreshed:
+        update_session_auth_hash(request, refreshed)
+    snap_note = f"（系統已自動保存還原前安全快照：{result['pre_snapshot']}）" if result.get('pre_snapshot') else ''
+    messages.success(request, f'已成功從「{source_label}」還原完整系統資料與檔案{snap_note}。')
+    return redirect('backups')
+
+
+@manager_required
+@require_POST
+def backup_restore_server(request):
+    """從伺服器端近 5 天自動備份或手動備份清單直接一鍵線上還原。"""
+    filename = (request.POST.get('filename') or '').strip()
+    form = BackupRestoreVerifyForm(request.POST, actor=request.user)
+    if not form.is_valid():
+        items = list_backups()
+        return render(request, 'listening/backups.html', {
+            'page_group': 'backups',
+            'backups': items,
+            'retention_days': settings.BACKUP_RETENTION_DAYS,
+            'max_upload_mb': settings.MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024),
+            'upload_form': BackupUploadRestoreForm(actor=request.user),
+            'server_form': form,
+            'selected_filename': filename,
+        }, status=400)
+    try:
+        path = safe_backup_path(filename)
+        if not path.exists():
+            raise ValidationError('找不到指定的伺服器端備份檔。')
+        result = restore_backup(path, actor=request.user, source_label=path.name, create_pre_snapshot=True)
+        return _finish_restore_response(request, result, path.name)
+    except ValidationError as exc:
+        messages.error(request, '還原失敗：' + '；'.join(exc.messages))
+        return redirect('backups')
+
+
+@manager_required
+@require_POST
+def backup_restore_upload(request):
+    """從管理員電腦上傳 .zip 完整備份檔直接線上匯入還原。"""
+    form = BackupUploadRestoreForm(request.POST, request.FILES, actor=request.user)
+    if not form.is_valid():
+        items = list_backups()
+        return render(request, 'listening/backups.html', {
+            'page_group': 'backups',
+            'backups': items,
+            'retention_days': settings.BACKUP_RETENTION_DAYS,
+            'max_upload_mb': settings.MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024),
+            'upload_form': form,
+            'server_form': BackupRestoreVerifyForm(actor=request.user),
+        }, status=400)
+    uploaded = form.cleaned_data['backup_file']
+    try:
+        result = restore_backup(uploaded, actor=request.user, source_label=uploaded.name, create_pre_snapshot=True)
+        return _finish_restore_response(request, result, uploaded.name)
+    except ValidationError as exc:
+        form.add_error('backup_file', exc)
+        items = list_backups()
+        return render(request, 'listening/backups.html', {
+            'page_group': 'backups',
+            'backups': items,
+            'retention_days': settings.BACKUP_RETENTION_DAYS,
+            'max_upload_mb': settings.MAX_BACKUP_UPLOAD_BYTES // (1024 * 1024),
+            'upload_form': form,
+            'server_form': BackupRestoreVerifyForm(actor=request.user),
+        }, status=400)

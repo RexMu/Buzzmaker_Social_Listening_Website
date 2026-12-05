@@ -1,1 +1,117 @@
-{% extends 'base.html' %}{% block content %}<div class="bm-heading"><div><p class="bm-eyebrow">CONVERSATION DETAIL</p><h1>從數據，回到對話。</h1><p class="bm-subtitle">{{ record.date|date:'Y/m/d' }} · {{ data.platform }}{% if data.board %} · {{ data.board }}{% endif %}</p></div><div class="bm-heading-right"><a class="bm-button" href="{% url 'project_section' project.pk 'articles' %}{% if version_arg %}?{{ version_arg }}{% endif %}">返回列表</a></div></div>{% if version_arg %}<div class="notice">正在檢視歷史版本 {{ version.short_id }}。<a href="{% url 'project_data' project.pk %}">回到目前版本</a></div>{% endif %}<article class="bm-panel record-detail"><h2>{{ data.title }}</h2><div class="bm-actions">{% if data.rating %}<span class="bm-sentiment {% if data.rating == '正評' %}positive{% elif data.rating == '負評' %}negative{% endif %}">{{ data.rating }}</span>{% endif %}{% if data.original_rating %}<span class="bm-muted">原始評價：{{ data.original_rating }}</span>{% endif %}{% if data.account %}<span class="bm-muted">執行帳號：{{ data.account }}</span>{% endif %}{% if data.replies is not None %}<span class="bm-muted">回應：{{ data.replies }} 則</span>{% endif %}</div>{% if data.brands %}<h3>提及品牌欄位</h3><dl class="record-counts">{% for key,value in data.brands.items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>{% else %}<div class="record-body">{{ data.body|default:'此紀錄尚無可關聯的內文。'|linebreaksbr }}</div>{% endif %}{% if data.sentiment_counts %}<h3>原始評價數量欄位</h3><dl class="record-counts">{% for key,value in data.sentiment_counts.items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>{% endif %}{% if data.status %}<p>執行狀態：{{ data.status }}</p>{% endif %}{% if data.url %}<a class="bm-button bm-dark" href="{{ data.url }}" target="_blank" rel="noopener noreferrer">查看原文</a>{% endif %}</article>{% endblock %}
+{% extends 'base.html' %}{% block content %}
+<div class="bm-heading">
+  <div>
+    <p class="bm-eyebrow">CONVERSATION DETAIL</p>
+    <h1>從數據，回到對話。</h1>
+    <p class="bm-subtitle">{{ record.date|date:'Y/m/d' }} · {{ data.platform }}{% if data.board %} · {{ data.board }}{% endif %}</p>
+  </div>
+  <div class="bm-heading-right">
+    <a class="bm-button" href="{% url 'project_section' project.pk 'articles' %}{% if version_arg %}?{{ version_arg }}{% endif %}">返回列表</a>
+  </div>
+</div>
+{% if not project.active %}<div class="notice bm-archived-banner">此專案已封存，僅供唯讀查閱，無法編輯紀錄。{% if user.is_manager %} <a href="{% url 'project_edit' project.pk %}">前往設定與授權重新啟用</a>{% endif %}</div>{% endif %}
+{% if version_arg %}<div class="notice">正在檢視歷史版本 {{ version.short_id }}。<a href="{% url 'project_data' project.pk %}">回到目前版本</a></div>{% endif %}
+
+<article class="bm-panel record-detail">
+  <h2>{{ data.title }}</h2>
+  <div class="bm-actions">
+    {% if data.rating %}<span class="bm-sentiment {% if data.rating == '正評' %}positive{% elif data.rating == '負評' %}negative{% elif data.rating == '複合' %}mixed{% endif %}">{{ data.rating }}</span>{% endif %}
+    {% if data.original_rating %}<span class="bm-muted">原始評價：{{ data.original_rating }}</span>{% endif %}
+    {% if data.account %}<span class="bm-muted">執行帳號：{{ data.account }}</span>{% endif %}
+    {% if data.replies is not None %}<span class="bm-muted">回應：{{ data.replies }} 則</span>{% endif %}
+    {% if is_locked %}{% if user.is_manager or user.role == 'employee' %}<span class="bm-tag bm-tag-lock">已手動鎖定：{{ locked_labels|join:'、' }}（後續上傳不覆蓋）</span>{% endif %}{% endif %}
+  </div>
+
+  {% if data.brands %}
+    <h3>提及品牌欄位</h3>
+    <dl class="record-counts">{% for key,value in data.brands.items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>
+  {% else %}
+    <div class="record-body">{{ data.body|default:'此紀錄尚無可關聯的內文。'|linebreaksbr }}</div>
+  {% endif %}
+
+  {% if data.sentiment_counts %}
+    <h3>原始評價數量欄位</h3>
+    <dl class="record-counts">{% for key,value in data.sentiment_counts.items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>
+  {% endif %}
+
+  {% if data.status %}<p>執行狀態：{{ data.status }}</p>{% endif %}
+
+  {% if screenshots %}
+    <div class="bm-shots-section">
+      <h3>文章截圖（{{ screenshots|length }} 張）</h3>
+      <div class="bm-shots-grid">
+        {% for shot in screenshots %}
+          <a class="bm-shot-card" href="{% url 'record_screenshot' project.pk shot.pk %}" target="_blank" rel="noopener noreferrer" data-lightbox-src="{% url 'record_screenshot' project.pk shot.pk %}" data-lightbox-alt="{{ shot.original_name|default:'文章截圖' }}">
+            <img src="{% url 'record_screenshot' project.pk shot.pk %}" alt="{{ shot.original_name|default:'文章截圖' }}" loading="lazy">
+            <span class="bm-shot-caption">{{ shot.original_name|default:'查看大圖' }}</span>
+          </a>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="bm-actions bm-record-footer-actions">
+    {% if data.url %}<a class="bm-button bm-dark" href="{{ data.url }}" target="_blank" rel="noopener noreferrer">查看原文</a>{% endif %}
+  </div>
+</article>
+
+{% if can_edit_record %}
+  <section class="bm-panel bm-record-edit-panel">
+    <details class="bm-record-editor" {% if edit_open %}open{% endif %}>
+      <summary class="bm-record-editor-summary">
+        <span>手動編輯此篇（連結／評價／內文／截圖）</span>
+        <span class="bm-muted">{% if is_locked %}已鎖定 {{ locked_labels|join:'、' }}{% else %}編輯後將鎖定異動欄位不被新上傳覆蓋{% endif %}</span>
+      </summary>
+      <div class="bm-record-editor-body">
+        <p class="bm-chart-note">僅鎖定您修改過的欄位（原文連結、評價、內文）；文章的「回應數」等動態數值在日後上傳新 Excel 時仍會持續更新。截圖最多 {{ max_screenshots }} 張（支援 PNG／JPG／WebP，單張上限 10 MB）。</p>
+        <form method="post" action="{% url 'record_edit' project.pk record.pk %}" enctype="multipart/form-data" class="editor-form" data-screenshot-form data-max-shots="{{ max_screenshots }}" data-existing-shots="{{ screenshots|length }}">
+          {% csrf_token %}
+          {{ edit_form.non_field_errors }}
+          {% for field in edit_form %}
+            <div class="form-row">
+              {{ field.label_tag }}{{ field }}
+              {% if field.help_text %}<p class="helptext">{{ field.help_text }}</p>{% endif %}
+              {{ field.errors }}
+            </div>
+          {% endfor %}
+
+          {% if screenshots %}
+            <div class="form-row">
+              <label>目前截圖（勾選以移除）</label>
+              <div class="bm-shots-manage">
+                {% for shot in screenshots %}
+                  <label class="bm-shot-remove-item">
+                    <img src="{% url 'record_screenshot' project.pk shot.pk %}" alt="{{ shot.original_name|default:'文章截圖' }}">
+                    <span><input type="checkbox" name="delete_screenshots" value="{{ shot.pk }}"> 刪除此張</span>
+                  </label>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+
+          <div class="form-row">
+            <label for="id_screenshots">新增文章截圖（尚可上傳 {{ remaining_screenshot_slots }} 張，最多 {{ max_screenshots }} 張）</label>
+            <div class="bm-paste-zone" tabindex="0" data-paste-zone>
+              <strong>可直接點此處按 Ctrl+V 貼上剪貼簿截圖</strong>
+              <span>或透過下方選擇檔案（PNG／JPG／WebP，可一次多選）</span>
+            </div>
+            <input id="id_screenshots" class="field-input" type="file" name="screenshots" accept="image/png,image/jpeg,image/webp" multiple data-screenshot-input>
+            <p class="bm-drop-status" data-screenshot-status aria-live="polite"></p>
+          </div>
+
+          <div class="bm-actions">
+            <button class="bm-button bm-primary" type="submit">儲存修訂並鎖定欄位</button>
+          </div>
+        </form>
+
+        {% if is_locked %}
+          <form method="post" action="{% url 'record_unlock' project.pk record.pk %}" class="bm-unlock-form" data-confirm="確定解除此篇欄位鎖定？解除後，日後上傳新 Excel 時將可重新覆蓋本篇的連結、評價與內文（已上傳截圖仍會保留）。">
+            {% csrf_token %}
+            <button class="bm-button" type="submit">解除欄位鎖定（恢復隨 Excel 更新）</button>
+          </form>
+        {% endif %}
+      </div>
+    </details>
+  </section>
+{% endif %}
+{% endblock %}

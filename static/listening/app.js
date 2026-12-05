@@ -428,6 +428,160 @@
     form.submit();
   }));
 
+  // 系統備份頁：點擊清單中的「選取還原」自動帶入下方還原選單並捲動至表單
+  document.querySelectorAll('[data-pick-backup]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const select = document.getElementById('id_server_backup_filename');
+      const panel = document.getElementById('server-restore-panel');
+      if (select) {
+        select.value = btn.dataset.pickBackup || '';
+      }
+      if (panel) {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  });
+
+  // 單篇細節頁：截圖點開大圖燈箱（純外連 JS，符合嚴格 CSP）
+  const lightboxLinks = document.querySelectorAll('[data-lightbox-src]');
+  if (lightboxLinks.length) {
+    const overlay = document.createElement('div');
+    overlay.className = 'bm-lightbox';
+    overlay.hidden = true;
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', '文章截圖大圖預覽');
+    const img = document.createElement('img');
+    const bar = document.createElement('div');
+    bar.className = 'bm-lightbox-bar';
+    const caption = document.createElement('span');
+    const openLink = document.createElement('a');
+    openLink.className = 'bm-lightbox-close';
+    openLink.target = '_blank';
+    openLink.rel = 'noopener noreferrer';
+    openLink.textContent = '在新分頁開啟原圖';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bm-lightbox-close';
+    closeBtn.textContent = '關閉';
+    bar.append(caption, openLink, closeBtn);
+    overlay.append(img, bar);
+    document.body.appendChild(overlay);
+
+    const closeBox = () => {
+      overlay.hidden = true;
+      img.removeAttribute('src');
+    };
+    closeBtn.addEventListener('click', closeBox);
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay) closeBox();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !overlay.hidden) closeBox();
+    });
+    lightboxLinks.forEach(link => {
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        const src = link.dataset.lightboxSrc || link.href;
+        img.src = src;
+        img.alt = link.dataset.lightboxAlt || '文章截圖';
+        caption.textContent = link.dataset.lightboxAlt || '文章截圖';
+        openLink.href = src;
+        overlay.hidden = false;
+      });
+    });
+  }
+
+  // 單篇編輯表單：支援 Ctrl+V 直接貼上剪貼簿截圖並檢核上限（最多 5 張）
+  document.querySelectorAll('[data-screenshot-form]').forEach(form => {
+    const input = form.querySelector('[data-screenshot-input]');
+    const pasteZone = form.querySelector('[data-paste-zone]');
+    const status = form.querySelector('[data-screenshot-status]');
+    if (!input) return;
+    const maxShots = parseInt(form.dataset.maxShots || '5', 10);
+    const existingShots = parseInt(form.dataset.existingShots || '0', 10);
+    let queuedFiles = [];
+
+    const remainingSlots = () => {
+      const removed = form.querySelectorAll('input[name="delete_screenshots"]:checked').length;
+      return Math.max(0, maxShots - (existingShots - removed));
+    };
+
+    const syncFiles = (note, isError) => {
+      const transfer = new DataTransfer();
+      queuedFiles.forEach(f => transfer.items.add(f));
+      input.files = transfer.files;
+      if (!status) return;
+      if (note) {
+        status.textContent = note;
+        status.classList.toggle('is-error', Boolean(isError));
+        return;
+      }
+      if (queuedFiles.length) {
+        const names = queuedFiles.map(f => f.name).join('、');
+        status.textContent = `待上傳 ${queuedFiles.length} 張截圖：${names}`;
+        status.classList.remove('is-error');
+      } else {
+        status.textContent = '';
+        status.classList.remove('is-error');
+      }
+    };
+
+    const appendFiles = fileList => {
+      const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+      const slots = remainingSlots();
+      let rejected = 0;
+      Array.from(fileList || []).forEach(file => {
+        if (!allowed.includes(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name || '')) {
+          rejected += 1;
+          return;
+        }
+        if (queuedFiles.length < slots) {
+          queuedFiles.push(file);
+        } else {
+          rejected += 1;
+        }
+      });
+      if (rejected > 0) {
+        syncFiles(`已加入 ${queuedFiles.length} 張待上傳截圖；有 ${rejected} 個檔案因格式不符或超過上限（最多 ${maxShots} 張）已略過。`, true);
+      } else {
+        syncFiles('', false);
+      }
+    };
+
+    input.addEventListener('change', () => {
+      queuedFiles = [];
+      appendFiles(input.files);
+    });
+
+    const handlePaste = event => {
+      const items = event.clipboardData && event.clipboardData.items;
+      if (!items) return;
+      const pasted = [];
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i].type && items[i].type.startsWith('image/')) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            const ext = blob.type === 'image/jpeg' ? 'jpg' : (blob.type === 'image/webp' ? 'webp' : 'png');
+            const named = new File([blob], `pasted-${Date.now()}-${i + 1}.${ext}`, { type: blob.type || 'image/png' });
+            pasted.push(named);
+          }
+        }
+      }
+      if (pasted.length) {
+        event.preventDefault();
+        appendFiles(pasted);
+      }
+    };
+
+    if (pasteZone) {
+      pasteZone.addEventListener('paste', handlePaste);
+      pasteZone.addEventListener('focus', () => pasteZone.classList.add('is-active'));
+      pasteZone.addEventListener('blur', () => pasteZone.classList.remove('is-active'));
+    }
+    form.addEventListener('paste', handlePaste);
+  });
+
   // 互動式品牌聲量趨勢圖（純 SVG，零外部依賴且符合嚴格 CSP）
   const host = document.getElementById('trend-chart');
   const source = document.getElementById('trend-data');
