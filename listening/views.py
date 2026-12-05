@@ -34,6 +34,7 @@ from .ai_service import (
     get_provider_config,
     list_provider_models,
     mask_secret,
+    period_bounds,
     publish_project_ai_analysis,
     run_project_ai_analysis,
     test_ai_connection,
@@ -441,7 +442,19 @@ def project_data(request, project_id, section='overview'):
     negative_articles_url = f"{reverse('project_section', args=[project.pk, 'articles'])}?{neg_query.urlencode()}"
     exec_qs = exec_query.urlencode()
     execution_list_url = reverse('project_section', args=[project.pk, 'execution']) + (f'?{exec_qs}' if exec_qs else '')
-    ai_analysis = ProjectAIAnalysis.objects.filter(project=project, published=True).first() if section == 'overview' else None
+    ai_analyses = []
+    if section == 'overview':
+        published_map = {
+            a.period: a
+            for a in ProjectAIAnalysis.objects.filter(project=project, published=True)
+            if (a.published_summary or '').strip() or (a.published_alerts or '').strip()
+        }
+        ai_analyses = [
+            published_map[p]
+            for p in (ProjectAIAnalysis.Period.WEEK, ProjectAIAnalysis.Period.MONTH, ProjectAIAnalysis.Period.QUARTER)
+            if p in published_map
+        ]
+    ai_analysis = ai_analyses[0] if ai_analyses else None
     platform_total = sum(platform_counts.values()) or 1
     platforms_ranked = [(label, count, round(count * 100 / platform_total)) for label, count in platform_counts.most_common()]
     rating_total = sum(rating_counts.values()) or 1
@@ -461,6 +474,7 @@ def project_data(request, project_id, section='overview'):
         'negative_articles_url': negative_articles_url,
         'execution_list_url': execution_list_url,
         'ai_analysis': ai_analysis,
+        'ai_analyses': ai_analyses,
         'platforms': platform_counts.most_common(),
         'platforms_ranked': platforms_ranked,
         'ratings': rating_counts.most_common(),
@@ -580,7 +594,7 @@ def build_template_workbook(project, include_samples=False):
     workbook = Workbook()
     workbook.remove(workbook.active)
     brand = project.primary_brand or '品牌'
-    names = {'voice': brand + '聲量', 'content': brand + '內文一覽', 'competitor': '競品聲量', 'execution': '平衡置入'}
+    names = {'voice': '聲量', 'content': '內文一覽', 'competitor': '競品聲量', 'execution': '平衡置入（選填）'}
     used_titles = set()
     today = timezone.localdate()
     sample_dt = datetime(today.year, today.month, today.day)
@@ -592,14 +606,14 @@ def build_template_workbook(project, include_samples=False):
         if include_samples:
             if kind == 'voice':
                 sheet.append([sample_prev, 'Threads', '品牌討論區', f'{brand} 新品使用心得分享', 18, 1, 0, 0, 0, 'https://www.threads.com/@example/post/sample1', 'V-001'])
-                sheet.append([sample_dt, 'PTT', 'Lifeismoney', f'{brand} 售後維修經驗詢問', 9, 0, 1, 0, 0, 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html', 'V-002'])
+                sheet.append([sample_dt, 'PTT', 'Lifeismoney', f'{brand} 售後維修經驗詢問', 9, 0, 1, 0, 0, f'{brand} 售後維修經驗詢問（點此開原文）', 'V-002'])
                 sheet['D2'].hyperlink = 'https://www.threads.com/@example/post/sample1'
-                sheet['D3'].hyperlink = 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html'
+                sheet['J3'].hyperlink = 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html'
             elif kind == 'content':
                 sheet.append(['Threads', '品牌討論區', f'{brand} 新品使用心得分享', '實際使用兩週，安靜又省電，整體表現很滿意。', '正評', 'https://www.threads.com/@example/post/sample1', 'C-001'])
-                sheet.append(['PTT', 'Lifeismoney', f'{brand} 售後維修經驗詢問', '客服排修等了三天，希望能加快處理速度。', '負評', 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html', 'C-002'])
+                sheet.append(['PTT', 'Lifeismoney', f'{brand} 售後維修經驗詢問', '客服排修等了三天，希望能加快處理速度。', '負評', f'{brand} 售後維修經驗詢問（點此開原文）', 'C-002'])
                 sheet['C2'].hyperlink = 'https://www.threads.com/@example/post/sample1'
-                sheet['C3'].hyperlink = 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html'
+                sheet['F3'].hyperlink = 'https://www.ptt.cc/bbs/Lifeismoney/M.1700000001.A.001.html'
             elif kind == 'competitor':
                 sheet.append([sample_dt, 'Dcard', '居家生活', f'{brand} 與競品A、競品B 規格比較', 24, 1, 1, 0, 'https://www.dcard.tw/f/home/p/250000001', 'B-001'])
                 sheet['D2'].hyperlink = 'https://www.dcard.tw/f/home/p/250000001'
@@ -732,6 +746,8 @@ def format_audit_event(event, user_map, project_map):
         summary_bits = [f'新增 {d.get("added", 0)}', f'修改 {d.get("changed", 0)}', f'移除 {d.get("removed", 0)}', f'未變動 {d.get("unchanged", 0)}']
         if d.get('preserved'):
             summary_bits.append(f'保留舊資料 {d["preserved"]}')
+        if d.get('preserved_optional'):
+            summary_bits.append(f'沿用既有平衡置入 {d["preserved_optional"]}')
         parts.append('／'.join(summary_bits) + ' 筆')
     elif action == 'version_restored':
         prev = str(d.get('previous') or '')[:8] or '無'
@@ -772,7 +788,8 @@ def format_audit_event(event, user_map, project_map):
     elif action == 'ai_analysis_published':
         parts.append(f'已公開至專案總覽（範圍：{PERIOD_LABELS.get(d.get("period", ""), d.get("period", ""))}）')
     elif action == 'ai_analysis_unpublished':
-        parts.append('已暫時從專案前台隱藏')
+        p_label = PERIOD_LABELS.get(d.get('period', ''), '')
+        parts.append(f'已暫時從專案前台隱藏（範圍：{p_label}）' if p_label else '已暫時從專案前台隱藏')
     elif action == 'ai_analysis_failed':
         parts.append(f'範圍：{PERIOD_LABELS.get(d.get("period", ""), d.get("period", ""))}')
         if d.get('error'):
@@ -966,50 +983,82 @@ def api_settings_test(request):
 
 @manager_required
 def project_ai(request, project_id):
-    """專案專屬 AI 分析設定頁：先執行分析產出可編輯草稿，確認無誤再送出發布至前台。"""
+    """專案專屬 AI 分析設定頁：依本週／本月／本季獨立產生草稿並審閱發布，前台僅顯示有發布的分頁。"""
     project = get_project(request, project_id)
     cfg = AISettings.get_solo()
-    analysis = ProjectAIAnalysis.objects.filter(project=project).first()
+    period_order = (ProjectAIAnalysis.Period.WEEK, ProjectAIAnalysis.Period.MONTH, ProjectAIAnalysis.Period.QUARTER)
+    requested_period = (request.POST.get('period') or request.GET.get('period') or '').strip()
+    active_period = requested_period if requested_period in period_order else ProjectAIAnalysis.Period.MONTH
+
+    analyses_by_period = {a.period: a for a in ProjectAIAnalysis.objects.filter(project=project)}
+    analysis = analyses_by_period.get(active_period)
     analyze_form = ProjectAIAnalyzeForm(
         request.POST if request.POST.get('mode') == 'analyze' else None,
-        initial={'period': analysis.period if analysis else ProjectAIAnalysis.Period.MONTH},
+        initial={'period': active_period},
     )
     publish_form = ProjectAIPublishForm(
         request.POST if request.POST.get('mode') == 'publish' else None,
         initial={
-            'summary': analysis.draft_summary if analysis else '',
-            'alerts': analysis.draft_alerts if analysis else '',
+            'summary': (analysis.draft_summary or analysis.published_summary) if analysis else '',
+            'alerts': (analysis.draft_alerts or analysis.published_alerts) if analysis else '',
         },
     )
     if request.method == 'POST':
         mode = request.POST.get('mode')
         if mode == 'analyze' and analyze_form.is_valid():
+            chosen_period = analyze_form.cleaned_data['period']
             try:
-                analysis = run_project_ai_analysis(project, analyze_form.cleaned_data['period'], request.user)
-                messages.success(request, 'AI 分析草稿已產生！請先檢視並依需求調整內容，確認無誤後按「確認發布至前台」。')
-                return redirect('project_ai', project_id=project.pk)
+                run_project_ai_analysis(project, chosen_period, request.user)
+                messages.success(request, f'「{PERIOD_LABELS.get(chosen_period, chosen_period)}」AI 分析草稿已產生！請先檢視並依需求調整內容，確認無誤後按「確認發布至前台」。')
+                return redirect(f"{reverse('project_ai', args=[project.pk])}?period={chosen_period}")
             except ValidationError as exc:
                 messages.error(request, '；'.join(exc.messages))
+                active_period = chosen_period
         elif mode == 'publish' and publish_form.is_valid():
+            date_from = analysis.draft_date_from if analysis else None
+            date_to = analysis.draft_date_to if analysis else None
+            if not date_from or not date_to:
+                date_from, date_to = period_bounds(active_period, timezone.localdate())
             publish_project_ai_analysis(
                 project,
                 publish_form.cleaned_data['summary'],
                 publish_form.cleaned_data['alerts'],
-                analysis.draft_period if analysis else ProjectAIAnalysis.Period.MONTH,
-                analysis.draft_date_from if analysis else None,
-                analysis.draft_date_to if analysis else None,
+                active_period,
+                date_from,
+                date_to,
                 request.user,
             )
-            messages.success(request, 'AI 分析結果已發布至專案「聲量總覽」前台！')
+            messages.success(request, f'「{PERIOD_LABELS.get(active_period, active_period)}」AI 分析結果已發布至專案「聲量總覽」前台！')
             return redirect('project_data', project_id=project.pk)
         elif mode == 'unpublish':
-            unpublish_project_ai_analysis(project, request.user)
-            messages.success(request, '已將此專案的 AI 分析結果暫時從前台隱藏。')
-            return redirect('project_ai', project_id=project.pk)
+            unpublish_project_ai_analysis(project, request.user, period=active_period)
+            messages.success(request, f'已將「{PERIOD_LABELS.get(active_period, active_period)}」的 AI 分析分頁暫時從前台隱藏。')
+            return redirect(f"{reverse('project_ai', args=[project.pk])}?period={active_period}")
+
+    period_tabs = []
+    for p_code in period_order:
+        item = analyses_by_period.get(p_code)
+        if item and item.published:
+            status_text, status_cls = '顯示中', 'ok'
+        elif item and ((item.draft_summary or '').strip() or (item.draft_alerts or '').strip()):
+            status_text, status_cls = '有草稿', 'draft'
+        else:
+            status_text, status_cls = '未建立', 'none'
+        period_tabs.append({
+            'code': p_code,
+            'label': PERIOD_LABELS[p_code],
+            'active': p_code == active_period,
+            'status_text': status_text,
+            'status_cls': status_cls,
+        })
+
     return render(request, 'listening/project_ai.html', {
         **nav_context(request, project),
         'section': 'ai',
         'cfg': cfg,
+        'active_period': active_period,
+        'active_period_label': PERIOD_LABELS[active_period],
+        'period_tabs': period_tabs,
         'analysis': analysis,
         'analyze_form': analyze_form,
         'publish_form': publish_form,

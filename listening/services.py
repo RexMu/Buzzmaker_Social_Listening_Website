@@ -19,8 +19,13 @@ def require_writer(project, actor):
     if not project.can_write(actor):
         raise PermissionDenied('此帳號無法更新這個專案。')
 
-def changes(records, base_version):
-    before = {(r['kind'], r['record_key']): r['digest'] for r in base_version.records.values('kind', 'record_key', 'digest')} if base_version else {}
+def changes(records, base_version, skipped_kinds=()):
+    skipped = set(skipped_kinds or ())
+    if base_version:
+        qs = base_version.records.exclude(kind__in=skipped) if skipped else base_version.records.all()
+        before = {(r['kind'], r['record_key']): r['digest'] for r in qs.values('kind', 'record_key', 'digest')}
+    else:
+        before = {}
     after = {(r['kind'], r['key']): fingerprint(r['payload']) for r in records}
     return {'added': sum(k not in before for k in after), 'changed': sum(k in before and before[k] != v for k, v in after.items()), 'removed': sum(k not in after for k in before), 'unchanged': sum(before.get(k) == v for k, v in after.items())}
 
@@ -39,7 +44,7 @@ def stage_import(project, actor, uploaded):
         with transaction.atomic():
             locked = Project.objects.select_for_update().get(pk=project.pk)
             require_writer(locked, actor)
-            version = ImportVersion(project=locked, created_by=actor, original_name=Path(uploaded.name.replace('\\', '/')).name[:240], file_sha256=digest.hexdigest(), base_version=locked.current_version, staged_data=records, review=review, summary=changes(records, locked.current_version))
+            version = ImportVersion(project=locked, created_by=actor, original_name=Path(uploaded.name.replace('\\', '/')).name[:240], file_sha256=digest.hexdigest(), base_version=locked.current_version, staged_data=records, review=review, summary=changes(records, locked.current_version, skipped_kinds=review.get('skipped_optional') or ()))
             version.original_file.save(version.original_name, uploaded, save=False)
             version.save()
             AuditEvent.objects.create(project=locked, actor=actor, action='import_staged', details={'version': str(version.pk), 'counts': review['counts']})
@@ -179,15 +184,22 @@ def publish_import(version, actor, mappings, confirm_removed=False, keep_existin
         payload = record['payload']
         if record['kind'] == 'voice' and payload['original_rating'] in mappings:
             payload['rating'] = mappings[payload['original_rating']]
-    summary = changes(records, project.current_version)
+    skipped_kinds = set((version.review or {}).get('skipped_optional') or ())
+    summary = changes(records, project.current_version, skipped_kinds=skipped_kinds)
     if summary['removed'] and not keep_existing and not confirm_removed:
         raise ValidationError('新版缺少舊紀錄，請先確認移除範圍。')
 
+    preserved_skipped = (
+        list(project.current_version.records.filter(kind__in=skipped_kinds))
+        if skipped_kinds and project.current_version
+        else []
+    )
     preserved_old = []
     fuzzy_updated = 0
     if keep_existing and project.current_version and summary['removed']:
         after_keys = {(r['kind'], r['key']) for r in records}
-        base_records = list(project.current_version.records.all())
+        base_qs = project.current_version.records.exclude(kind__in=skipped_kinds) if skipped_kinds else project.current_version.records.all()
+        base_records = list(base_qs)
         base_keys = {(obj.kind, obj.record_key) for obj in base_records}
         added_new = [r for r in records if (r['kind'], r['key']) not in base_keys]
         missing_old = [obj for obj in base_records if (obj.kind, obj.record_key) not in after_keys]
@@ -199,6 +211,8 @@ def publish_import(version, actor, mappings, confirm_removed=False, keep_existin
             'unchanged': summary['unchanged'],
             'preserved': len(preserved_old),
         }
+    if preserved_skipped:
+        summary = {**summary, 'preserved_optional': len(preserved_skipped)}
 
     revisions = []
     if records:
@@ -231,13 +245,14 @@ def publish_import(version, actor, mappings, confirm_removed=False, keep_existin
                     existing[(obj.kind, obj.record_key, obj.digest)] = obj
         revisions = [existing[(kind, key, digest)] for kind, key, digest, _ in desired]
 
-    if preserved_old:
+    preserved_all = preserved_old + preserved_skipped
+    if preserved_all:
         seen_ids = {obj.pk for obj in revisions}
-        for old_obj in preserved_old:
+        for old_obj in preserved_all:
             if old_obj.pk not in seen_ids:
                 revisions.append(old_obj)
                 seen_ids.add(old_obj.pk)
-        # 保留舊資料合併後，同步重算該版本的總筆數與涵蓋日期
+        # 保留舊資料（含未附平衡置入分頁時自動保留的既有紀錄）合併後，同步重算該版本的總筆數與涵蓋日期
         merged_review = dict(version.review or {})
         merged_review['counts'] = dict(Counter(obj.kind for obj in revisions))
         merged_dates = [obj.date.isoformat() for obj in revisions]

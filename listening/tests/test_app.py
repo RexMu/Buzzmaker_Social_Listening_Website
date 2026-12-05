@@ -605,3 +605,78 @@ class AppTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'bm-login-mobile-brand')
         self.assertContains(resp, 'bm-official-logo')
+
+    def test_omitting_execution_sheet_preserves_existing_execution_records(self):
+        """上傳不含「平衡置入」分頁的 Excel 時，不誤判為缺少舊紀錄，且發布後自動保留既有平衡置入資料。"""
+        from listening.tests.factories import mutate_workbook
+
+        # 第一次發布完整 4 張工作表（含 1 筆平衡置入）
+        first = self.publish(replies=1)
+        self.assertEqual(first.records.filter(kind='execution').count(), 1)
+
+        # 第二次上傳僅含「聲量 / 內文一覽 / 競品聲量」且更新回應數
+        def drop_exec(w):
+            w['LG聲量'].title = '聲量'
+            w['LG內文一覽'].title = '內文一覽'
+            del w['平衡置入']
+
+        raw_no_exec = mutate_workbook(workbook_bytes(replies=9), drop_exec)
+        draft = stage_import(self.project, self.employee, SimpleUploadedFile('no_exec.xlsx', raw_no_exec))
+        self.assertEqual(draft.summary['removed'], 0)
+        self.assertEqual(draft.review['skipped_optional'], ['execution'])
+
+        published = publish_import(draft, self.employee, {'負面': '負評'})
+        self.assertEqual(published.records.filter(kind='execution').count(), 1)
+        self.assertEqual(published.review['counts'].get('execution'), 1)
+        self.assertEqual(published.records.get(kind='voice').payload['replies'], 9)
+
+    def test_ai_analysis_three_period_tabs_hide_unpublished_periods(self):
+        """AI 輿情摘要支援本週／本月／本季獨立發布與切換，未新增或隱藏的區間不會出現在前台分頁中。"""
+        self.publish()
+        self.client.force_login(self.manager)
+        # 尚未發布任何區間時，前台不顯示 AI 卡片
+        resp0 = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertNotContains(resp0, 'data-ai-tabs-root')
+
+        # 僅發布「本月」→ 前台只顯示「本月」分頁，不顯示「本週」「本季」
+        self.client.post(reverse('project_ai', args=[self.project.pk]), {
+            'mode': 'publish',
+            'period': 'month',
+            'summary': '• 本月專屬摘要內容',
+            'alerts': '• 本月專屬提醒內容',
+        })
+        resp1 = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertContains(resp1, 'data-ai-tab="month"')
+        self.assertNotContains(resp1, 'data-ai-tab="week"')
+        self.assertNotContains(resp1, 'data-ai-tab="quarter"')
+
+        # 再發布「本週」與「本季」→ 三個分頁同時存在且順序為 本週 → 本月 → 本季
+        self.client.post(reverse('project_ai', args=[self.project.pk]), {
+            'mode': 'publish',
+            'period': 'week',
+            'summary': '• 本週專屬摘要內容',
+            'alerts': '• 本週專屬提醒內容',
+        })
+        self.client.post(reverse('project_ai', args=[self.project.pk]), {
+            'mode': 'publish',
+            'period': 'quarter',
+            'summary': '• 本季專屬摘要內容',
+            'alerts': '',
+        })
+        resp3 = self.client.get(reverse('project_data', args=[self.project.pk]))
+        html3 = resp3.content.decode('utf-8')
+        self.assertIn('data-ai-tab="week"', html3)
+        self.assertIn('data-ai-tab="month"', html3)
+        self.assertIn('data-ai-tab="quarter"', html3)
+        self.assertLess(html3.index('data-ai-tab="week"'), html3.index('data-ai-tab="month"'))
+        self.assertLess(html3.index('data-ai-tab="month"'), html3.index('data-ai-tab="quarter"'))
+
+        # 隱藏「本週」後，僅剩「本月」「本季」
+        self.client.post(reverse('project_ai', args=[self.project.pk]), {
+            'mode': 'unpublish',
+            'period': 'week',
+        })
+        resp2 = self.client.get(reverse('project_data', args=[self.project.pk]))
+        self.assertNotContains(resp2, 'data-ai-tab="week"')
+        self.assertContains(resp2, 'data-ai-tab="month"')
+        self.assertContains(resp2, 'data-ai-tab="quarter"')

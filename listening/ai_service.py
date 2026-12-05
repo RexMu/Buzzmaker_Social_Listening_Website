@@ -491,8 +491,7 @@ def run_project_ai_analysis(project, period, actor):
         raise ValidationError('AI 模型未回傳有效的分析內容，請重試。')
 
     cost = estimate_cost(cfg, prompt_tokens, output_tokens, provider=cfg.provider, model=active_model)
-    analysis, _ = ProjectAIAnalysis.objects.get_or_create(project=project)
-    analysis.period = period
+    analysis, _ = ProjectAIAnalysis.objects.get_or_create(project=project, period=period)
     analysis.draft_period = period
     analysis.draft_summary = summary
     analysis.draft_alerts = alerts
@@ -521,17 +520,18 @@ def run_project_ai_analysis(project, period, actor):
 
 
 def publish_project_ai_analysis(project, summary, alerts, period, date_from, date_to, actor):
-    """管理員審閱微調後，將 AI 摘要正式發布至專案前台總覽頁。"""
+    """管理員審閱微調後，將指定區間（本週／本月／本季）的 AI 摘要正式發布至專案前台總覽頁。"""
     if not actor.is_manager:
         raise PermissionDenied('僅管理員可發布 AI 分析。')
-    analysis, _ = ProjectAIAnalysis.objects.get_or_create(project=project)
-    analysis.period = period or analysis.draft_period or ProjectAIAnalysis.Period.MONTH
+    target_period = period if period in ProjectAIAnalysis.Period.values else ProjectAIAnalysis.Period.MONTH
+    analysis, _ = ProjectAIAnalysis.objects.get_or_create(project=project, period=target_period)
+    analysis.draft_period = target_period
     analysis.draft_summary = summary.strip()
     analysis.draft_alerts = alerts.strip()
     analysis.published = True
     analysis.published_summary = summary.strip()
     analysis.published_alerts = alerts.strip()
-    analysis.published_period = analysis.period
+    analysis.published_period = target_period
     analysis.published_date_from = date_from or analysis.draft_date_from
     analysis.published_date_to = date_to or analysis.draft_date_to
     analysis.published_at = timezone.now()
@@ -546,12 +546,19 @@ def publish_project_ai_analysis(project, summary, alerts, period, date_from, dat
     return analysis
 
 
-def unpublish_project_ai_analysis(project, actor):
-    """暫時從專案前台隱藏 AI 分析卡片。"""
+def unpublish_project_ai_analysis(project, actor, period=None):
+    """暫時從專案前台隱藏指定區間（或全部）的 AI 分析分頁。"""
     if not actor.is_manager:
         raise PermissionDenied('僅管理員可調整前台顯示。')
-    analysis = getattr(project, 'ai_analysis', None)
-    if analysis and analysis.published:
+    qs = ProjectAIAnalysis.objects.filter(project=project, published=True)
+    if period in ProjectAIAnalysis.Period.values:
+        qs = qs.filter(period=period)
+    for analysis in qs:
         analysis.published = False
         analysis.save(update_fields=['published'])
-        AuditEvent.objects.create(project=project, actor=actor, action='ai_analysis_unpublished', details={})
+        AuditEvent.objects.create(
+            project=project,
+            actor=actor,
+            action='ai_analysis_unpublished',
+            details={'period': analysis.period},
+        )

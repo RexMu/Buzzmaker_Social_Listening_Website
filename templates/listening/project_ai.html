@@ -3,7 +3,7 @@
   <div>
     <p class="bm-eyebrow">PROJECT AI ANALYSIS</p>
     <h1>AI 分析設定。<span class="bm-heading-project">{{ project.name }}</span></h1>
-    <p class="bm-subtitle">步驟 1 產生分析草稿 → 步驟 2 審閱與微調內容 → 確認發布後才會顯示在專案總覽「最新討論」上方。</p>
+    <p class="bm-subtitle">本週、本月、本季可各自獨立產生草稿與發布；前台「聲量總覽」只會顯示已發布的區間分頁，未新增的區間會自動隱藏。</p>
   </div>
   <div class="bm-heading-right">
     <a class="bm-button" href="{% url 'project_data' project.pk %}">返回聲量總覽</a>
@@ -15,28 +15,37 @@
 <div class="notice">全站 AI API 尚未啟用或未填入 API Key。請先前往 <a href="{% url 'api_settings' %}">API 設定</a> 完成設定後，再執行即時 AI 分析（仍可直接手動編輯並發布摘要）。</div>
 {% endif %}
 
+<div class="bm-subtabs bm-ai-period-tabs" role="tablist" aria-label="AI 分析區間">
+  {% for tab in period_tabs %}
+  <a class="bm-subtab {% if tab.active %}active{% endif %}" href="{% url 'project_ai' project.pk %}?period={{ tab.code }}" role="tab" aria-selected="{% if tab.active %}true{% else %}false{% endif %}">
+    <span>{{ tab.label }}</span>
+    <span class="bm-tab-badge bm-tab-badge-{{ tab.status_cls }}">{{ tab.status_text }}</span>
+  </a>
+  {% endfor %}
+</div>
+
 <section class="bm-panel bm-ai-step">
   <div class="bm-panel-head">
     <div>
-      <h2>步驟 1：指定區間並執行 AI 分析（僅產生草稿）</h2>
-      <p class="bm-panel-sub">分析結果會先填入下方草稿框供你檢查，確認送出前不會變更前台客戶看到的內容。</p>
+      <h2>步驟 1：為「{{ active_period_label }}」執行 AI 分析（僅產生草稿）</h2>
+      <p class="bm-panel-sub">分析結果會填入「{{ active_period_label }}」草稿框供你檢查，不會影響其他區間或前台已顯示的內容。</p>
     </div>
     {% if analysis and analysis.published %}
-    <span class="bm-tag bm-tag-green">前台顯示中</span>
+    <span class="bm-tag bm-stat-badge-green">{{ active_period_label }}：前台顯示中</span>
     {% else %}
-    <span class="bm-tag">前台尚未顯示</span>
+    <span class="bm-tag">{{ active_period_label }}：前台尚未顯示</span>
     {% endif %}
   </div>
   <form method="post" class="bm-ai-run-form" data-upload-form>
     {% csrf_token %}
     <input type="hidden" name="mode" value="analyze">
-    <label>{{ analyze_form.period.label }}{{ analyze_form.period }}</label>
-    <button type="submit" class="bm-button bm-dark">✦ 執行 AI 分析（產生草稿）</button>
+    <input type="hidden" name="period" value="{{ active_period }}">
+    <button type="submit" class="bm-button bm-dark">✦ 產生「{{ active_period_label }}」AI 分析草稿</button>
   </form>
   {% if analysis and analysis.draft_generated_at %}
   <div class="bm-ai-meta-bar">
     <span>最近草稿時間：<b>{{ analysis.draft_generated_at|date:'Y/m/d H:i' }}</b></span>
-    <span>區間：<b>{{ analysis.get_draft_period_display }}</b>（{{ analysis.draft_date_from|date:'Y/m/d' }} – {{ analysis.draft_date_to|date:'Y/m/d' }}）</span>
+    <span>區間：<b>{{ analysis.get_draft_period_display }}</b>{% if analysis.draft_date_from and analysis.draft_date_to %}（{{ analysis.draft_date_from|date:'Y/m/d' }} – {{ analysis.draft_date_to|date:'Y/m/d' }}）{% endif %}</span>
     <span>模型：<b>{{ analysis.draft_model }}</b></span>
     {% if analysis.draft_prompt_tokens or analysis.draft_output_tokens %}
     <span>用量：輸入 {{ analysis.draft_prompt_tokens }}／輸出 {{ analysis.draft_output_tokens }} tokens（預估 USD ${{ analysis.draft_estimated_cost }}）</span>
@@ -48,20 +57,22 @@
 <section class="bm-panel bm-ai-step">
   <div class="bm-panel-head">
     <div>
-      <h2>步驟 2：審閱微調並確認發布至前台</h2>
-      <p class="bm-panel-sub">你可以自由修改下方文字；點擊「確認發布至前台」後，才會正式呈現於專案總覽「最新討論」上方。</p>
+      <h2>步驟 2：審閱微調並發布「{{ active_period_label }}」分頁至前台</h2>
+      <p class="bm-panel-sub">你可以自由修改或直接貼上文字；點擊「確認發布至前台」後，前台 AI 摘要卡會立即呈現「{{ active_period_label }}」分頁。</p>
     </div>
     {% if analysis and analysis.published %}
-    <form method="post" data-confirm="確定要暫時從前台隱藏這份 AI 摘要？草稿仍會保留。">
+    <form method="post" data-confirm="確定要暫時從前台隱藏「{{ active_period_label }}」分頁？其他區間分頁與本區間草稿皆會保留。">
       {% csrf_token %}
       <input type="hidden" name="mode" value="unpublish">
-      <button type="submit" class="bm-button">暫時從前台隱藏</button>
+      <input type="hidden" name="period" value="{{ active_period }}">
+      <button type="submit" class="bm-button">隱藏「{{ active_period_label }}」分頁</button>
     </form>
     {% endif %}
   </div>
   <form method="post" class="editor-form">
     {% csrf_token %}
     <input type="hidden" name="mode" value="publish">
+    <input type="hidden" name="period" value="{{ active_period }}">
     {{ publish_form.non_field_errors }}
     {% for field in publish_form %}
     <div class="form-row">
@@ -69,7 +80,7 @@
     </div>
     {% endfor %}
     <div class="bm-actions">
-      <button type="submit" class="bm-button bm-primary">確認發布至前台</button>
+      <button type="submit" class="bm-button bm-primary">確認發布「{{ active_period_label }}」至前台</button>
     </div>
   </form>
 </section>

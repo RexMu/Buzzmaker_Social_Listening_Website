@@ -122,3 +122,25 @@ class ExcelParsingTests(unittest.TestCase):
         voice = next(r['payload'] for r in records if r['kind'] == 'voice')
         self.assertEqual(voice['url'], 'https://www.ptt.cc/bbs/E-appliance/M.1700000001.A.001.html')
         self.assertEqual(voice['body'], '洗衣機使用心得')
+
+    def test_optional_execution_sheet_can_be_omitted_and_generic_names_supported(self):
+        """分頁名稱未冠品牌名（如「聲量」、「內文一覽」）且省略「平衡置入」分頁時，仍可正常解析並標記已略過。"""
+        def edit(w):
+            w['LG聲量'].title = '聲量'
+            w['LG內文一覽'].title = '內文一覽'
+            del w['平衡置入']
+
+        records, review = self.parse(mutate_workbook(workbook_bytes(), edit))
+        self.assertEqual(review['counts'], {'voice': 1, 'competitor': 1})
+        self.assertEqual(review['skipped_optional'], ['execution'])
+        self.assertTrue(any('平衡置入' in msg for msg in review['warnings']))
+        self.assertEqual(len(records), 2)
+
+    def test_missing_voice_column_reports_exact_sheet_and_column(self):
+        """品牌「聲量」分頁缺少欄位時，不應被誤判為競品聲量，並應明確點出缺漏欄位名稱。"""
+        def edit(w):
+            w['LG聲量'].title = '聲量'
+            w['聲量']['H1'].value = '其他欄位'  # 移除「複合」欄
+
+        with self.assertRaisesRegex(ExcelError, '聲量.*缺少欄位.*複合'):
+            self.parse(mutate_workbook(workbook_bytes(), edit))

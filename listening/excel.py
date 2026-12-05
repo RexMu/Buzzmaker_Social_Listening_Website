@@ -17,6 +17,23 @@ HEADERS = {
     'competitor': ('開題日期', '網站', '版面', '標題', '回應總數'),
     'execution': ('網站', '版面', '標題', '帳號', '日期', '內文', '評價', '已置入'),
 }
+REQUIRED_SHEETS = ('voice', 'content', 'competitor')
+OPTIONAL_SHEETS = ('execution',)
+SHEET_LABELS = {'voice': '品牌聲量', 'content': '內文一覽', 'competitor': '競品聲量', 'execution': '平衡置入'}
+
+
+def _sheet_name_hint(title):
+    """依分頁名稱關鍵字推測工作表類型（支援未冠品牌名的「聲量」、「內文一覽」等命名）。"""
+    normalized = text(title).replace(' ', '')
+    if '競品' in normalized:
+        return 'competitor'
+    if '內文' in normalized:
+        return 'content'
+    if '平衡' in normalized or '置入' in normalized:
+        return 'execution'
+    if '聲量' in normalized:
+        return 'voice'
+    return None
 
 class ExcelError(ValueError):
     pass
@@ -91,10 +108,11 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
     except Exception as exc:
         raise ExcelError('Excel 結構無法讀取，請重新另存為 .xlsx。') from exc
     try:
-        found, warnings, prepared = {}, [], {}
+        found, warnings, prepared, near_misses = {}, [], {}, {}
         for sheet in book:
             header_cells = [c for c in sheet[1] if text(c.value)]
             headers = {text(c.value): c.column - 1 for c in header_cells}
+            hint = _sheet_name_hint(sheet.title)
             kind = None
             if set(HEADERS['voice']).issubset(headers):
                 kind = 'voice'
@@ -103,8 +121,22 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
             elif set(HEADERS['content']).issubset(headers):
                 kind = 'content'
             elif set(HEADERS['competitor']).issubset(headers):
-                kind = 'competitor'
+                # 若分頁名稱明確為品牌「聲量」而非「競品」，避免誤判為競品聲量並記錄缺漏欄位供錯誤提示
+                if hint == 'voice':
+                    miss_cols = [h for h in HEADERS['voice'] if h not in headers]
+                    near_misses['voice'] = (sheet.title, list(headers.keys()), miss_cols)
+                else:
+                    kind = 'competitor'
             if not kind:
+                if hint and header_cells and hint not in near_misses:
+                    miss_cols = [h for h in HEADERS[hint] if h not in headers]
+                    near_misses[hint] = (sheet.title, list(headers.keys()), miss_cols)
+                elif header_cells:
+                    for candidate_kind in REQUIRED_SHEETS:
+                        overlap = len(set(HEADERS[candidate_kind]) & set(headers))
+                        if overlap >= 3 and candidate_kind not in near_misses:
+                            miss_cols = [h for h in HEADERS[candidate_kind] if h not in headers]
+                            near_misses[candidate_kind] = (sheet.title, list(headers.keys()), miss_cols)
                 warnings.append(f'略過非資料工作表：{sheet.title}')
                 continue
             if len(header_cells) > 80:
@@ -125,10 +157,20 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
                 if len(rows) > max_rows:
                     raise ExcelError(f'「{sheet.title}」超過列數上限（{max_rows} 列）。')
             prepared[kind] = (headers, rows)
-        missing = set(HEADERS) - set(prepared)
-        if missing:
-            names = {'voice': '品牌聲量', 'content': '內文一覽', 'competitor': '競品聲量', 'execution': '平衡置入'}
-            raise ExcelError('缺少工作表或欄名不符：' + '、'.join(names[k] for k in sorted(missing)) + '。請下載範本比對欄位。')
+        missing_required = [k for k in REQUIRED_SHEETS if k not in prepared]
+        if missing_required:
+            details = []
+            for k in missing_required:
+                label = SHEET_LABELS[k]
+                if k in near_misses:
+                    stitle, found_cols, miss_cols = near_misses[k]
+                    details.append(f'{label}（工作表「{stitle}」缺少欄位：{"、".join(miss_cols)}；目前第 1 列：{"、".join(found_cols[:12])}）')
+                else:
+                    details.append(f'{label}（必備欄位：{"、".join(HEADERS[k])}）')
+            raise ExcelError('缺少工作表或欄名不符：' + '；'.join(details) + '。請下載範本比對欄位。')
+        skipped_optional = [k for k in OPTIONAL_SHEETS if k not in prepared]
+        if 'execution' in skipped_optional:
+            warnings.append('本次檔案未包含「平衡置入」分頁，已自動略過（發布時將保留專案既有的平衡置入紀錄）。')
 
         def value(row, cols, name):
             return row[cols[name]].value if name in cols else None
@@ -183,6 +225,8 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
         records, unknown, duplicates = [], Counter(), Counter()
         seen_ids = set()
         for kind in ('voice', 'competitor', 'execution'):
+            if kind not in prepared:
+                continue
             cols, rows = prepared[kind]
             brands = [h for h in cols if h not in HEADERS['competitor'] and h not in ('紀錄ID', '原文連結', '網址')] if kind == 'competitor' else []
             if kind == 'competitor' and not brands:
@@ -238,7 +282,15 @@ def parse_workbook(file, aliases=None, max_bytes=20 * 1024 * 1024, max_rows=5000
         if len(unknown) > 100:
             raise ExcelError('未識別評價類別過多，請先整理評價欄。')
         review = [{'source': label, 'count': count, 'suggestions': [s for s in STANDARD_RATINGS if len(label) == len(s) == 2 and label[0] == s[0] and label[1] != s[1]]} for label, count in sorted(unknown.items())]
-        return records, {'ratings': review, 'warnings': warnings[:100], 'sheets': found, 'counts': dict(Counter(r['kind'] for r in records)), 'date_from': min((r['payload']['date'] for r in records), default=''), 'date_to': max((r['payload']['date'] for r in records), default='')}
+        return records, {
+            'ratings': review,
+            'warnings': warnings[:100],
+            'sheets': found,
+            'skipped_optional': skipped_optional,
+            'counts': dict(Counter(r['kind'] for r in records)),
+            'date_from': min((r['payload']['date'] for r in records), default=''),
+            'date_to': max((r['payload']['date'] for r in records), default=''),
+        }
     finally:
         book.close()
         file.seek(0)

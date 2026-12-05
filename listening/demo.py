@@ -151,35 +151,59 @@ def create_demo_project(actor):
         version = stage_import(project, actor, uploaded)
         publish_import(version, actor, {}, confirm_removed=False)
         today = timezone.localdate()
+        week_start = today - timedelta(days=today.weekday())
         month_start = today.replace(day=1)
-        demo_summary = (
-            '• 本期 NovaHome 總討論聲量達 52 篇、累計回應熱度高，正評占比近半（PN 比表現穩健），顯示消費者對「靜音睡眠模式」與「濾網耗材高 CP 值」高度認可。\n'
-            '• 聲量主力集中於 Threads 與 PTT（合佔逾六成），檔期優惠情報與開箱實測有效帶動跨平台自然擴散。\n'
-            '• 競品比較中 NovaHome 提及度居首，較常與 AeroPure、KuroTech 同場比較；近期 15 筆平衡置入執行順利補足保養與售後資訊。'
-        )
-        demo_alerts = (
-            '• 售後排修與物流等待提醒：Dcard 與 Threads 出現少數客服排修等待三天及檔期配送延遲的負評討論，建議持續追蹤回覆時效並於官網強化進度通知。\n'
-            '• 水箱感應與初次配對痛點：零星貼文反映水箱浮球偶發誤報滿水與 2.4GHz Wi-Fi 配對門檻，建議延續教學圖文與平衡置入降低新手困擾。'
-        )
-        ProjectAIAnalysis.objects.create(
-            project=project,
-            period=ProjectAIAnalysis.Period.MONTH,
-            draft_period=ProjectAIAnalysis.Period.MONTH,
-            draft_summary=demo_summary,
-            draft_alerts=demo_alerts,
-            draft_date_from=month_start,
-            draft_date_to=today,
-            draft_generated_at=timezone.now(),
-            draft_model='Demo 示範分析',
-            published=True,
-            published_summary=demo_summary,
-            published_alerts=demo_alerts,
-            published_date_from=month_start,
-            published_date_to=today,
-            published_period=ProjectAIAnalysis.Period.MONTH,
-            published_at=timezone.now(),
-            published_by=actor,
-        )
+        q_month = ((today.month - 1) // 3) * 3 + 1
+        quarter_start = today.replace(month=q_month, day=1)
+        now_ts = timezone.now()
+        demo_periods = [
+            (
+                ProjectAIAnalysis.Period.WEEK,
+                week_start,
+                '• 本週 NovaHome 討論熱度集中於開箱實測與梅雨季除濕需求，Threads 與 PTT 為主要互動來源，正評比例維持高檔。\n'
+                '• 「靜音睡眠模式」與「濾網耗材透明定價」持續獲得自然好評，帶動多篇購前詢問串正向回應。',
+                '• 本週 Dcard 出現零星客服排修進度詢問，建議持續追蹤售後回覆時效並主動回報檢修時間。\n'
+                '• 建議搭配週末檔期活動加強濾網保養短影音與 FAQ 置入，降低新手操作門檻。',
+            ),
+            (
+                ProjectAIAnalysis.Period.MONTH,
+                month_start,
+                '• 本月 NovaHome 總討論聲量穩健成長、累計回應熱度高，正評占比近半（PN 比表現穩健），顯示消費者對「靜音睡眠模式」與「濾網耗材高 CP 值」高度認可。\n'
+                '• 聲量主力集中於 Threads 與 PTT（合佔逾六成），檔期優惠情報與開箱實測有效帶動跨平台自然擴散。\n'
+                '• 競品比較中 NovaHome 提及度居首，較常與 AeroPure、KuroTech 同場比較；近期平衡置入執行順利補足保養與售後資訊。',
+                '• 售後排修與物流等待提醒：Dcard 與 Threads 出現少數客服排修等待三天及檔期配送延遲的負評討論，建議持續追蹤回覆時效並於官網強化進度通知。\n'
+                '• 水箱感應與初次配對痛點：零星貼文反映水箱浮球偶發誤報滿水與 2.4GHz Wi-Fi 配對門檻，建議延續教學圖文與平衡置入降低新手困擾。',
+            ),
+            (
+                ProjectAIAnalysis.Period.QUARTER,
+                quarter_start,
+                '• 本季 NovaHome 累計聲量達 52 篇、橫跨 Threads、PTT、Dcard、Mobile01 與 Facebook 五大社群，整體口碑走勢穩定向上。\n'
+                '• 與競品 AeroPure、KuroTech 相比，NovaHome 在「靜音體驗」「耗材成本」與「長輩操作直覺度」三項維度具明顯口碑優勢。\n'
+                '• 累計 15 筆平衡置入有效承接高互動疑問串，將多起售後與規格疑慮轉化為正向品牌說明。',
+                '• 跨月觀察顯示「旺季物流延遲」與「保固登錄流程」於促銷檔期前後易重複浮現，建議提前於大檔前佈局官方公告與客服人力。\n'
+                '• 競品 KuroTech 近期主打高 CADR 與社群團購曝光，建議持續監測其價格促銷節奏並強化實測對比內容。',
+            ),
+        ]
+        for p_code, p_start, p_summary, p_alerts in demo_periods:
+            ProjectAIAnalysis.objects.create(
+                project=project,
+                period=p_code,
+                draft_period=p_code,
+                draft_summary=p_summary,
+                draft_alerts=p_alerts,
+                draft_date_from=p_start,
+                draft_date_to=today,
+                draft_generated_at=now_ts,
+                draft_model='Demo 示範分析',
+                published=True,
+                published_summary=p_summary,
+                published_alerts=p_alerts,
+                published_date_from=p_start,
+                published_date_to=today,
+                published_period=p_code,
+                published_at=now_ts,
+                published_by=actor,
+            )
         AuditEvent.objects.create(
             project=project,
             actor=actor,

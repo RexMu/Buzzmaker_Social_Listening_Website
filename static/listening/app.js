@@ -232,6 +232,25 @@
     });
   });
 
+  // 前台聲量總覽：AI 輿情摘要「本週／本月／本季」分頁切換
+  document.querySelectorAll('[data-ai-tabs-root]').forEach(root => {
+    const tabs = Array.from(root.querySelectorAll('[data-ai-tab]'));
+    const panels = Array.from(root.querySelectorAll('[data-ai-panel]'));
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.aiTab;
+        tabs.forEach(btn => {
+          const isActive = btn.dataset.aiTab === target;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+        panels.forEach(panel => {
+          panel.hidden = panel.dataset.aiPanel !== target;
+        });
+      });
+    });
+  });
+
   // AI API 設定頁：供應商卡片切換、即時讀取模型清單、依「供應商+模型」自動記憶與帶出單價
   const aiForm = document.querySelector('[data-ai-settings-form]');
   const aiDataEl = document.getElementById('ai-settings-data');

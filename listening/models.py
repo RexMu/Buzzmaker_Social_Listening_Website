@@ -171,13 +171,13 @@ class AISettings(models.Model):
 
 
 class ProjectAIAnalysis(models.Model):
-    """各專案 AI 輿情分析（區分草稿與已發布內容，確認後才顯示於前台）。"""
+    """各專案分區間（本週／本月／本季）AI 輿情分析，區分草稿與已發布內容。"""
     class Period(models.TextChoices):
         WEEK = 'week', '本週'
         MONTH = 'month', '本月'
         QUARTER = 'quarter', '本季'
 
-    project = models.OneToOneField(Project, on_delete=models.CASCADE, related_name='ai_analysis')
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='ai_analyses')
     period = models.CharField('分析範圍', max_length=12, choices=Period.choices, default=Period.MONTH)
     draft_summary = models.TextField('草稿：本期資料摘要', blank=True, default='')
     draft_alerts = models.TextField('草稿：可能提醒與預警', blank=True, default='')
@@ -197,6 +197,9 @@ class ProjectAIAnalysis(models.Model):
     published_period = models.CharField(max_length=12, choices=Period.choices, default=Period.MONTH)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['project', 'period'], name='unique_project_ai_period')]
 
 
 class EmailTemplateSettings(models.Model):
